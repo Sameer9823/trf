@@ -171,7 +171,27 @@ function prune(dir: string, keepDays: number, keep: Set<string>): string[] {
   return removed;
 }
 
+/** Detect if the host is a Neon pooled connection (contains '-pooler'). */
+export function isPooledNeonHost(host: string): boolean {
+  return host.includes('-pooler');
+}
+
 async function backup(): Promise<void> {
+  // Backups must go through the direct host, not the Neon pooler: a dump through
+  // pgbouncer may be incomplete or fail silently. DATABASE_MIGRATE_HOST is the
+  // same direct host used for migrations, so it is the right one for pg_dump too.
+  const backupHost = config.DATABASE_MIGRATE_HOST ?? config.DATABASE_HOST;
+  if (isPooledNeonHost(backupHost)) {
+    console.error(
+      `Refusing to back up through a pooled Neon host (${backupHost}). ` +
+      `pg_dump through pgbouncer may produce an incomplete dump. ` +
+      `Set DATABASE_MIGRATE_HOST to the direct (non-pooled) connection host from your Neon dashboard ` +
+      `(the one without '-pooler' in the hostname), or use a non-pooled DATABASE_HOST.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   const dir = backupDir();
   fs.mkdirSync(dir, { recursive: true });
 
@@ -180,7 +200,7 @@ async function backup(): Promise<void> {
   const args = [
     // Custom format, so a restore can rebuild indexes and be selective.
     '--format=custom', '--no-owner', '--no-privileges',
-    '--host', config.DATABASE_HOST, '--port', String(config.DATABASE_PORT),
+    '--host', backupHost, '--port', String(config.DATABASE_PORT),
     '--username', config.DATABASE_USER,
     '--file', target,
     config.DATABASE_NAME,

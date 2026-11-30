@@ -165,12 +165,12 @@ differences from a self-hosted database:
 | SSL | Optional (`DATABASE_SSL=false`) | **Required** (`DATABASE_SSL=true`) |
 | Scale-to-zero | Never | After 5 min idle; first query after wake adds ~1–2 s latency |
 | Migrations | Direct connection | **Must use the non-pooled host** (see below) |
-| Backups (`pg_dump`) | Works on any connection | Works on any connection; `PGSSLMODE=require` is set automatically |
+| Backups (`pg_dump`) | Works on any connection | **Must use the non-pooled host**; `PGSSLMODE=require` is set automatically |
 
 ### Neon configuration in `.env`
 
 ```bash
-# Use the DIRECT (non-pooled) connection string for migrations and the server
+# Use the DIRECT (non-pooled) connection string for migrations, backups, and the server
 DATABASE_HOST=ep-xxx.us-east-1.aws.neon.tech   # NOT the -pooler host
 DATABASE_PORT=5432
 DATABASE_NAME=neondb
@@ -181,11 +181,18 @@ DATABASE_SSL=true
 DATABASE_CONNECT_TIMEOUT_MS=10000
 ```
 
-**Why the direct host?** Migrations use `pg_advisory_lock`, which only works on a
-direct connection. The pooled host (`-pooler`) terminates the lock, so the
-migration script refuses to run there with a clear error. The server's normal
-connection pool works fine with either host; the direct host is the safer
-default.
+**Why the direct host?** Migrations and `pg_dump` backups use features that only
+work on a direct connection. Migrations use `pg_advisory_lock`, which the pooled
+host (`-pooler`) terminates; a `pg_dump` through pgbouncer may produce an
+incomplete dump. The migration script and the backup script both refuse to run
+on a pooled host with a clear error. The server's normal connection pool works
+fine with either host; the direct host is the safer default.
+
+**Render (where `pg_dump` is usually not installed):** On Render, `pg_dump` is
+typically not available, so `npm run backup` will not run there. Neon's
+point-in-time restore is the backup for a Render deployment — check how many days
+of history your Neon plan keeps. The server still uses `DATABASE_MIGRATE_HOST`
+for migrations and the advisory lock.
 
 ### Important notes
 
@@ -193,6 +200,11 @@ default.
   independent of Neon's pooler. You can point `DATABASE_HOST` at the `-pooler`
   host for normal traffic if you want, but the direct host avoids the extra
   hop. The direct host is recommended.
+- **`DATABASE_MIGRATE_HOST` (optional):** Set this to the direct (non-pooler)
+  host when `DATABASE_HOST` is the pooled host. It is used for migrations, the
+  advisory lock, and `pg_dump` backups. If unset, it falls back to
+  `DATABASE_HOST` — so if `DATABASE_HOST` is pooled, both migrations and backups
+  will refuse to run until you set `DATABASE_MIGRATE_HOST` to the direct host.
 - **Scale-to-zero latency:** After 5 minutes of inactivity, Neon pauses the
   compute. The first query after a pause takes ~1–2 seconds while it wakes.
   `DATABASE_CONNECT_TIMEOUT_MS=10000` covers this. The client's health check
@@ -201,8 +213,11 @@ default.
 - **Certificate verification:** `DATABASE_SSL=true` enables TLS with
   `rejectUnauthorized: true`. Neon presents a valid public certificate, so no
   additional CA setup is needed.
-- **Backups:** `npm run backup` works unchanged. When `DATABASE_SSL=true`, the
-  script automatically passes `PGSSLMODE=require` to `pg_dump`.
+- **Backups:** `npm run backup` uses `DATABASE_MIGRATE_HOST ?? DATABASE_HOST` as
+  the `--host` argument to `pg_dump`. When `DATABASE_SSL=true`, the script
+  automatically passes `PGSSLMODE=require`. If the effective host is still
+  pooled, the backup refuses to run with a clear error telling you to set
+  `DATABASE_MIGRATE_HOST`.
 
 ## 8. Neon Object Storage (S3-compatible)
 
@@ -225,6 +240,9 @@ stateless and the local disk is ephemeral.
 3. Region: **Singapore (ap-southeast-1)** for lowest latency to Neon Postgres.
 4. Note the bucket name, endpoint URL, access key ID, and secret access key.
 
+> **The bucket must be Private.** PDFs contain confidential test data; a
+> public-read bucket would expose every uploaded result to anyone with the URL.
+
 ### Server configuration (`.env`)
 
 ```bash
@@ -232,7 +250,7 @@ stateless and the local disk is ephemeral.
 STORAGE_DRIVER=s3
 S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com   # Neon Object Storage endpoint
 S3_REGION=ap-southeast-1
-S3_BUCKET=trf-documents
+S3_BUCKET=trf-documents   # MUST match the real bucket name you created in the Neon console
 S3_ACCESS_KEY_ID=...
 S3_SECRET_ACCESS_KEY=...
 # Force path-style addressing (required for Neon Object Storage)
@@ -241,6 +259,11 @@ S3_FORCE_PATH_STYLE=true
 
 The server validates these at startup and fails with a clear message if any are
 missing when `STORAGE_DRIVER=s3`. Keys are never logged.
+
+> **`S3_BUCKET` must match the real bucket name.** If it does not, every
+> `put`/`get`/`exists` call targets a bucket that does not exist and the server
+> will report storage as unavailable. Double-check the bucket name in the Neon
+> console before starting the server.
 
 ### Migrating existing files
 

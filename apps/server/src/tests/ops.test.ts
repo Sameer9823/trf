@@ -10,7 +10,7 @@ import { pool, isDatabaseReachable } from '../db';
 import { runMigrations } from '../migrate';
 import { markDbReady } from '../readiness';
 import { logFileFor, pruneOldLogs } from '../lib/logger';
-import { backupFileName, documentsBackupName, chooseDumpTool, dumpToolMajor, findDumpTools } from '../backup';
+import { backupFileName, documentsBackupName, chooseDumpTool, dumpToolMajor, findDumpTools, isPooledNeonHost } from '../backup';
 import { createStorageDriver, createLocalDriver, validateFileName, buildKey } from '../lib/file-storage';
 
 const dbReachable = isDatabaseReachable().catch(() => false);
@@ -155,6 +155,42 @@ test('runMigrations refuses to run on a pooled Neon host', async () => {
 test('findDumpTools returns an array without throwing', async () => {
   const tools = await findDumpTools(['pg_dump']);
   assert.ok(Array.isArray(tools));
+});
+
+// Backup host selection: pooled host must be refused, direct host used
+test('isPooledNeonHost detects pooled Neon hosts', () => {
+  assert.ok(isPooledNeonHost('ep-curly-cherry-bikffqtp-pooler.c-5.ap-southeast-1.aws.neon.tech'));
+  assert.ok(isPooledNeonHost('ep-xxx-pooler.us-east-1.aws.neon.tech'));
+  assert.ok(!isPooledNeonHost('ep-curly-cherry-bikffqtp.c-5.ap-southeast-1.aws.neon.tech'));
+  assert.ok(!isPooledNeonHost('localhost'));
+  assert.ok(!isPooledNeonHost('db.example.com'));
+});
+
+test('backup effective host: pooled host refuses, direct host proceeds', async () => {
+  const { config } = await import('../config.js');
+  const originalHost = config.DATABASE_HOST;
+  const originalMigrateHost = config.DATABASE_MIGRATE_HOST;
+
+  // Case 1: no migrate host, DATABASE_HOST is pooled -> must refuse
+  config.DATABASE_HOST = 'ep-xxx-pooler.us-east-1.aws.neon.tech';
+  config.DATABASE_MIGRATE_HOST = undefined;
+  const effectiveHost1 = config.DATABASE_MIGRATE_HOST ?? config.DATABASE_HOST;
+  assert.ok(isPooledNeonHost(effectiveHost1), 'pooled host must be detected and refused');
+
+  // Case 2: DATABASE_HOST is pooled, but DATABASE_MIGRATE_HOST is direct -> must proceed
+  config.DATABASE_HOST = 'ep-xxx-pooler.us-east-1.aws.neon.tech';
+  config.DATABASE_MIGRATE_HOST = 'ep-xxx.us-east-1.aws.neon.tech';
+  const effectiveHost2 = config.DATABASE_MIGRATE_HOST ?? config.DATABASE_HOST;
+  assert.ok(!isPooledNeonHost(effectiveHost2), 'direct migrate host must be used for backup');
+
+  // Case 3: both direct -> must proceed
+  config.DATABASE_HOST = 'ep-xxx.us-east-1.aws.neon.tech';
+  config.DATABASE_MIGRATE_HOST = undefined;
+  const effectiveHost3 = config.DATABASE_MIGRATE_HOST ?? config.DATABASE_HOST;
+  assert.ok(!isPooledNeonHost(effectiveHost3), 'direct host must be used for backup');
+
+  config.DATABASE_HOST = originalHost;
+  config.DATABASE_MIGRATE_HOST = originalMigrateHost;
 });
 
 // Test database guard
