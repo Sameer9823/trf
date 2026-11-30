@@ -23,3 +23,14 @@ if (process.env.TEST_DATABASE_PORT) process.env.DATABASE_PORT = process.env.TEST
 if (process.env.TEST_DATABASE_NAME) process.env.DATABASE_NAME = process.env.TEST_DATABASE_NAME;
 if (process.env.TEST_DATABASE_USER) process.env.DATABASE_USER = process.env.TEST_DATABASE_USER;
 if (process.env.TEST_DATABASE_PASSWORD) process.env.DATABASE_PASSWORD = process.env.TEST_DATABASE_PASSWORD;
+
+/** Guard: refuse to run tests against a database that does not look like a test database. */
+function assertTestDatabase(): void {
+  const db = process.env.DATABASE_NAME ?? '';
+  if (!db.toLowerCase().includes('test')) {
+    console.error(`[TEST GUARD] Refusing to run: DATABASE_NAME="${db}" does not contain "test".`);
+    console.error(`[TEST GUARD] Use TEST_DATABASE_NAME or set DATABASE_NAME to a test database (e.g., "trf_test").`);
+    process.exit(1);
+  }
+}
+assertTestDatabase();

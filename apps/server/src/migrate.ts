@@ -2,13 +2,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pool } from './db.js';
+import { config } from './config.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const MIGRATIONS_DIR = path.resolve(__dirname, '..', 'migrations');
 const LOCK_KEY = 727401; // advisory lock so two servers never migrate at once
 
+/** Detect if the host is a Neon pooled connection (contains '-pooler'). */
+function isPooledNeonHost(host: string): boolean {
+  return host.includes('-pooler');
+}
+
 export async function runMigrations(): Promise<string[]> {
+  // Refuse to run migrations on a pooled Neon connection - advisory locks don't work through pgbouncer.
+  if (isPooledNeonHost(config.DATABASE_HOST)) {
+    throw new Error(
+      `Refusing to run migrations on a pooled Neon host (${config.DATABASE_HOST}). ` +
+      `Migrations require a direct (non-pooled) connection because they use pg_advisory_lock, ` +
+      `which only works on a direct connection. Use the direct connection host from your Neon dashboard ` +
+      `(the one without '-pooler' in the hostname).`
+    );
+  }
+
   const client = await pool.connect();
   const applied: string[] = [];
   try {

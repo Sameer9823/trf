@@ -189,13 +189,13 @@ maybe('a created TRF gets the TRF-YYYY-NNNNN format and starts as New', async ()
     assert.ok(res.body.error?.fields?.expiryDate);
   });
 
-maybe('a TRF with a past required completion date is accepted and starts overdue', async () => {
+maybe('a TRF with a required completion date stores NULL on create', async () => {
   const res = await createTrf({
     trfDate: today,
     requiredCompletionDate: '2000-01-01',
   });
   assert.equal(res.status, 201, JSON.stringify(res.body));
-  // Required Completion Date is dropped on create (stored as NULL), so not overdue
+  // Required Completion Date is always dropped on create (stored as NULL)
   assert.equal(res.body.requiredCompletionDate, null);
   assert.equal(res.body.isOverdue, false);
   await pool.query('DELETE FROM trfs WHERE id = $1', [res.body.id]);
@@ -484,9 +484,9 @@ maybe('an Analyst sees only their own TRFs, and the restriction is in SQL', asyn
   assert.equal(ids.includes(mine.body.id), true);
   assert.equal(ids.includes(other.body.id), false);
 
-  const forbidden = await api(`/api/trfs/${other.body.id}`, {}, token);
-  assert.equal(forbidden.status, 403);
-  assert.equal(forbidden.body.error?.message, MESSAGES.NO_PERMISSION);
+  const notFound = await api(`/api/trfs/${other.body.id}`, {}, token);
+  assert.equal(notFound.status, 404);
+  assert.equal(notFound.body.error?.message, MESSAGES.NOT_FOUND);
 
   await pool.query('DELETE FROM trfs WHERE id = ANY($1)', [[mine.body.id, other.body.id]]);
 });
@@ -1082,22 +1082,22 @@ maybe('only Formulation users edit the Formulation Status and only ARD users edi
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const id = created.body.id;
 
-  // The Formulation user cannot approve their own request; only an administrator can.
+  // The Formulation user cannot see this TRF (not creator, not assigned, not analyst).
   const selfApprove = await api<TrfDetail>(`/api/trfs/${id}`, {
     method: 'PATCH', body: JSON.stringify({ version: created.body.version, remarksStatus: 'Approved' }),
   }, formulation.token);
-  assert.equal(selfApprove.status, 403, JSON.stringify(selfApprove.body));
+  assert.equal(selfApprove.status, 404, JSON.stringify(selfApprove.body));
   const formulationEdit = await api<TrfDetail>(`/api/trfs/${id}`, {
     method: 'PATCH', body: JSON.stringify({ version: created.body.version, remarksStatus: 'Approved' }),
   }, adminToken);
   assert.equal(formulationEdit.status, 200, JSON.stringify(formulationEdit.body));
   assert.equal(formulationEdit.body.remarksStatus, 'Approved');
 
-  // ... and not the ARD Status.
+  // ... and not the ARD Status (formulation user can't see TRF).
   const formulationArdEdit = await api(`/api/trfs/${id}`, {
     method: 'PATCH', body: JSON.stringify({ version: created.body.version, ardRemarksStatus: 'On Hold' }),
   }, formulation.token);
-  assert.equal(formulationArdEdit.status, 403, JSON.stringify(formulationArdEdit.body));
+  assert.equal(formulationArdEdit.status, 404, JSON.stringify(formulationArdEdit.body));
 
   const refreshed = await api<TrfDetail>(`/api/trfs/${id}`, {}, adminToken);
 
@@ -1224,15 +1224,15 @@ maybe('POST /:id/document uploads a PDF with raw body, validates magic bytes and
   });
   assert.equal(empty.status, 400);
 
-  // ScopeFor check: ARD user cannot access another user's TRF document
+  // ScopeFor check: ARD user cannot access another user's TRF document (not visible)
   const ardUser = await createAnalyst();
   const ardToken = await tokenFor(ardUser.username, ardUser.password);
   const ardMeta = await api(`/api/trfs/${trfId}/document`, {}, ardToken);
-  assert.equal(ardMeta.status, 403);
+  assert.equal(ardMeta.status, 404);
   const ardDownload = await fetch(`${baseUrl}/api/trfs/${trfId}/document/download`, {
     headers: { Authorization: `Bearer ${ardToken}` },
   });
-  assert.equal(ardDownload.status, 403);
+  assert.equal(ardDownload.status, 404);
 
   // ScopeFor check: TRF creator can access
   const creatorToken = await tokenFor(trf.body.created_by_username ?? 'phase3admin', ADMIN_PASSWORD);
@@ -1257,12 +1257,12 @@ maybe('the approvals trail is hidden from a caller who cannot see the TRF', asyn
   assert.equal(trf.status, 201, JSON.stringify(trf.body));
   const trfId = trf.body.id;
 
-  // A plain Analyst does not own this TRF and has no viewAll, so the detail is 403.
+  // A plain Analyst does not own this TRF and has no viewAll, so the detail is 404.
   const analyst = await createAnalyst();
   const analystToken = await tokenFor(analyst.username, analyst.password);
-  assert.equal((await api(`/api/trfs/${trfId}`, {}, analystToken)).status, 403);
-  // The approval trail must be refused for exactly the same caller.
-  assert.equal((await api(`/api/trfs/${trfId}/approvals`, {}, analystToken)).status, 403);
+  assert.equal((await api(`/api/trfs/${trfId}`, {}, analystToken)).status, 404);
+  // The approval trail must be refused for exactly the same caller (not visible).
+  assert.equal((await api(`/api/trfs/${trfId}/approvals`, {}, analystToken)).status, 404);
 
   // The creator/admin still reads it.
   assert.equal((await api(`/api/trfs/${trfId}/approvals`, {}, adminToken)).status, 200);

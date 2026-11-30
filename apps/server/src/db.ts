@@ -14,8 +14,9 @@ export const pool = new Pool({
   user: config.DATABASE_USER,
   password: config.DATABASE_PASSWORD,
   max: config.DATABASE_POOL_MAX,
-  connectionTimeoutMillis: 5000,
+  connectionTimeoutMillis: config.DATABASE_CONNECT_TIMEOUT_MS,
   idleTimeoutMillis: 30000,
+  ...(config.DATABASE_SSL ? { ssl: { rejectUnauthorized: true } } : {}),
 });
 
 // An idle client error must not crash the process.

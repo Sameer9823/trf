@@ -44,12 +44,12 @@ export function documentsBackupName(date: Date): string {
 interface RunResult { code: number; stdout: string; stderr: string }
 
 /** Runs a PostgreSQL tool with the database password in the environment. */
-function run(tool: string, args: string[]): Promise<RunResult> {
+function run(tool: string, args: string[], extraEnv: Record<string, string> = {}): Promise<RunResult> {
   return new Promise((resolve) => {
     const child = spawn(tool, args, {
       // No shell: a path or a password can never be read as a command.
       shell: false,
-      env: { ...process.env, PGPASSWORD: config.DATABASE_PASSWORD },
+      env: { ...process.env, PGPASSWORD: config.DATABASE_PASSWORD, ...extraEnv },
     });
     let stdout = '';
     let stderr = '';
@@ -186,8 +186,10 @@ async function backup(): Promise<void> {
     config.DATABASE_NAME,
   ];
 
+  const extraEnv: Record<string, string> = config.DATABASE_SSL ? { PGSSLMODE: 'require' } : {};
+
   console.log(`Backing up ${config.DATABASE_NAME} to ${target}`);
-  const result = await run(tool.path, args);
+  const result = await run(tool.path, args, extraEnv);
   if (result.code !== 0) {
     console.error(`The backup failed: ${result.stderr.trim()}`);
     process.exitCode = 1;

@@ -4,11 +4,12 @@ import rateLimit from 'express-rate-limit';
 import { pinoHttp } from 'pino-http';
 import type { ApiError, HealthResponse } from '@trf/shared';
 import { MESSAGES } from '@trf/shared';
-import { APP_VERSION } from './config.js';
+import { APP_VERSION, config } from './config.js';
 import { isDatabaseReachable, pool } from './db.js';
 import { isDbReady } from './readiness.js';
 import { AppError } from './lib/errors.js';
 import { buildLogger } from './lib/logger.js';
+import { createStorageDriver } from './lib/file-storage.js';
 import { authRouter } from './routes/auth.js';
 import { employeesRouter } from './routes/employees.js';
 import { teamAccountsRouter } from './routes/team-accounts.js';
@@ -127,14 +128,31 @@ export function buildApp() {
     const ready = isDbReady();
     const dbOk = ready || await isDatabaseReachable();
 
+    // Check storage if using S3 driver
+    let storageOk = true;
+    let storageError: string | undefined;
+    if (config.STORAGE_DRIVER === 's3') {
+      try {
+        const driver = await createStorageDriver();
+        const health = await driver.healthCheck();
+        storageOk = health.ok;
+        storageError = health.error;
+      } catch (err) {
+        storageOk = false;
+        storageError = (err as Error).message;
+      }
+    }
+
     const body = {
-      status: ready ? 'ready' : 'degraded',
+      status: ready && storageOk ? 'ready' : 'degraded',
       database: dbOk ? 'connected' : 'unavailable',
+      storage: storageOk ? 'connected' : 'unavailable',
       migrations: ready ? 'applied' : dbOk ? 'applying' : 'unknown',
       version: APP_VERSION,
       serverTime: new Date().toISOString(),
+      ...(storageError ? { storageError } : {}),
     };
-    res.status(ready ? 200 : 503).json(body);
+    res.status(ready && storageOk ? 200 : 503).json(body);
   });
 
   app.get('/api/health', async (_req, res) => {

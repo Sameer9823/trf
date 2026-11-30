@@ -607,6 +607,9 @@ ipcMain.handle('api:viewPdf', async (event, apiPath: string, fileName: string): 
         autoHideMenuBar: true,
         webPreferences: { plugins: true, contextIsolation: true, nodeIntegration: false },
       });
+      // Exempt this window's webContents from CSP so the built-in PDF viewer works.
+      pdfViewerWebContentsId = win.webContents.id;
+      win.on('closed', () => { if (pdfViewerWebContentsId === win.webContents.id) pdfViewerWebContentsId = null; });
       await win.loadURL(pathToFileURL(target).toString());
     } catch {
       const failure = await shell.openPath(target);
@@ -700,6 +703,9 @@ ipcMain.handle('reports:export', async (event, query: string): Promise<ExportOut
   }
 });
 
+/** Track the PDF viewer window's webContents ID to exempt it from CSP. */
+let pdfViewerWebContentsId: number | null = null;
+
 function createWindow() {
   const win = new BrowserWindow({
     width: 1360, height: 840, minWidth: 1100, minHeight: 680,
@@ -736,12 +742,10 @@ function createWindow() {
     if (!allowed) event.preventDefault();
   });
 
-  // Nothing is downloaded or opened from the application's own origin.
+  // Apply CSP to the main app window (both dev and production).
+  // Exempt ONLY the in-app PDF viewer window by its webContents ID.
   session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
-    // Local files (the app bundle and the in-app PDF viewer) are trusted, so the
-    // network-oriented CSP must not be applied to them - it would block the
-    // built-in PDF viewer's resources and leave the viewer window blank.
-    if (details.url?.startsWith('file://')) {
+    if (details.webContentsId === pdfViewerWebContentsId) {
       cb({ responseHeaders: details.responseHeaders });
       return;
     }

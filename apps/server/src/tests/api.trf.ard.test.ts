@@ -1156,12 +1156,12 @@ maybe('visibility: reassign A to B via PATCH /api/ard-assignments/:id', async ()
   const listA2 = await api<TrfListPage>(`/api/trfs?pageSize=200`, {}, analystA.token);
   assert.ok(!listA2.body.items.some((t) => t.id === trfId), 'analyst A does not see TRF after reassignment');
   const detailA2 = await api<TrfDetail>(`/api/trfs/${trfId}`, {}, analystA.token);
-  assert.equal(detailA2.status, 403, 'analyst A detail is 403 after reassignment');
+  assert.equal(detailA2.status, 404, 'analyst A detail is 404 after reassignment');
   const patchA2 = await api(`/api/trfs/${trfId}`, {
     method: 'PATCH',
     body: JSON.stringify({ version: currentVersion, remarks: 'should not see' }),
   }, analystA.token);
-  assert.equal(patchA2.status, 403, 'analyst A PATCH is 403 after reassignment');
+  assert.equal(patchA2.status, 404, 'analyst A PATCH is 404 after reassignment');
 
   // B sees it
   const listB2 = await api<TrfListPage>(`/api/trfs?pageSize=200`, {}, analystB.token);
@@ -1207,7 +1207,7 @@ maybe('visibility: reassign A to B via POST /api/ard-assignments/reassign-bulk',
   const listA = await api<TrfListPage>(`/api/trfs?pageSize=200`, {}, analystA.token);
   assert.ok(!listA.body.items.some((t) => t.id === trfId), 'analyst A does not see TRF after bulk reassignment');
   const detailA = await api<TrfDetail>(`/api/trfs/${trfId}`, {}, analystA.token);
-  assert.equal(detailA.status, 403, 'analyst A detail is 403 after bulk reassignment');
+  assert.equal(detailA.status, 404, 'analyst A detail is 404 after bulk reassignment');
 
   const listB = await api<TrfListPage>(`/api/trfs?pageSize=200`, {}, analystB.token);
   assert.ok(listB.body.items.some((t) => t.id === trfId), 'analyst B sees TRF after bulk reassignment');
@@ -1255,7 +1255,7 @@ maybe('visibility: two tests, A on one and B on the other, move A test to C', as
   const listB1 = await api<TrfListPage>(`/api/trfs?pageSize=200`, {}, analystB.token);
   assert.ok(listB1.body.items.some((t) => t.id === trfId), 'analyst B sees TRF with test 2');
   const detailC1 = await api<TrfDetail>(`/api/trfs/${trfId}`, {}, analystC.token);
-  assert.equal(detailC1.status, 403, 'analyst C does not see TRF before move');
+  assert.equal(detailC1.status, 404, 'analyst C does not see TRF before move');
 
   // Find assignment IDs for both tests
   const assignments = await pool.query<{ id: number; test_requested_option_id: number }>(
@@ -1279,7 +1279,7 @@ maybe('visibility: two tests, A on one and B on the other, move A test to C', as
   const listA2 = await api<TrfListPage>(`/api/trfs?pageSize=200`, {}, analystA.token);
   assert.ok(!listA2.body.items.some((t) => t.id === trfId), 'analyst A does not see TRF after move');
   const detailA2 = await api<TrfDetail>(`/api/trfs/${trfId}`, {}, analystA.token);
-  assert.equal(detailA2.status, 403, 'analyst A detail is 403 after move');
+  assert.equal(detailA2.status, 404, 'analyst A detail is 404 after move');
 
   // B and C see it
   const listB2 = await api<TrfListPage>(`/api/trfs?pageSize=200`, {}, analystB.token);
@@ -1312,7 +1312,7 @@ maybe('visibility: locked TRF, not visible to unassigned analyst, visible to ass
   const listA = await api<TrfListPage>(`/api/trfs?pageSize=200`, {}, analystA.token);
   assert.ok(!listA.body.items.some((t) => t.id === trfId), 'unassigned analyst does not see locked TRF');
   const detailA = await api<TrfDetail>(`/api/trfs/${trfId}`, {}, analystA.token);
-  assert.equal(detailA.status, 403, 'unassigned analyst detail is 403 for locked TRF');
+  assert.equal(detailA.status, 404, 'unassigned analyst detail is 404 for locked TRF');
 
   // Insert assignment directly via SQL (API would reject on locked TRF)
   const option = await pool.query<{ id: number }>(

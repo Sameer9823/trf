@@ -154,13 +154,156 @@ Restoring over a live database overwrites it.
 Schedule the backup with Task Scheduler (daily, off-hours) or cron. A backup that
 has never been restored is an assumption, not a backup.
 
-## 7. Logs
+## 7. Using Neon (hosted PostgreSQL)
+
+Neon is a serverless PostgreSQL provider that works well for this system. A few
+differences from a self-hosted database:
+
+| Aspect | Self-hosted | Neon |
+| --- | --- | --- |
+| Connection | Direct (host:port) | Pooled (`-pooler` host) **or** direct (non-pooler host) |
+| SSL | Optional (`DATABASE_SSL=false`) | **Required** (`DATABASE_SSL=true`) |
+| Scale-to-zero | Never | After 5 min idle; first query after wake adds ~1–2 s latency |
+| Migrations | Direct connection | **Must use the non-pooled host** (see below) |
+| Backups (`pg_dump`) | Works on any connection | Works on any connection; `PGSSLMODE=require` is set automatically |
+
+### Neon configuration in `.env`
+
+```bash
+# Use the DIRECT (non-pooled) connection string for migrations and the server
+DATABASE_HOST=ep-xxx.us-east-1.aws.neon.tech   # NOT the -pooler host
+DATABASE_PORT=5432
+DATABASE_NAME=neondb
+DATABASE_USER=neondb_owner
+DATABASE_PASSWORD=...
+DATABASE_SSL=true
+# Give the connection a few extra seconds for a cold start after scale-to-zero
+DATABASE_CONNECT_TIMEOUT_MS=10000
+```
+
+**Why the direct host?** Migrations use `pg_advisory_lock`, which only works on a
+direct connection. The pooled host (`-pooler`) terminates the lock, so the
+migration script refuses to run there with a clear error. The server's normal
+connection pool works fine with either host; the direct host is the safer
+default.
+
+### Important notes
+
+- **Connection pooling:** The server's internal pool (`max: 10` by default) is
+  independent of Neon's pooler. You can point `DATABASE_HOST` at the `-pooler`
+  host for normal traffic if you want, but the direct host avoids the extra
+  hop. The direct host is recommended.
+- **Scale-to-zero latency:** After 5 minutes of inactivity, Neon pauses the
+  compute. The first query after a pause takes ~1–2 seconds while it wakes.
+  `DATABASE_CONNECT_TIMEOUT_MS=10000` covers this. The client's health check
+  (`/api/health`) will return 503 until the database is ready — that is
+  intentional.
+- **Certificate verification:** `DATABASE_SSL=true` enables TLS with
+  `rejectUnauthorized: true`. Neon presents a valid public certificate, so no
+  additional CA setup is needed.
+- **Backups:** `npm run backup` works unchanged. When `DATABASE_SSL=true`, the
+  script automatically passes `PGSSLMODE=require` to `pg_dump`.
+
+## 8. Neon Object Storage (S3-compatible)
+
+The TRF system can store generated PDF documents (TRF PDFs and ARD result PDFs)
+in an S3-compatible object store instead of the local filesystem. This is
+required when running on Neon (hosted PostgreSQL) because the server is
+stateless and the local disk is ephemeral.
+
+### When to use it
+
+- **Required:** Running the server on a platform without persistent local disk
+  (e.g., Neon, Fly.io, Railway, containerized deployments).
+- **Optional but recommended:** Any production deployment where you want durable,
+  replicated document storage separate from the database server.
+
+### Setting up a Neon Object Storage bucket
+
+1. In the Neon console, go to **Storage** → **Create bucket**.
+2. Choose **Private** (never use `public_read` — PDFs contain sensitive data).
+3. Region: **Singapore (ap-southeast-1)** for lowest latency to Neon Postgres.
+4. Note the bucket name, endpoint URL, access key ID, and secret access key.
+
+### Server configuration (`.env`)
+
+```bash
+# Use S3-compatible storage (Neon Object Storage, Cloudflare R2, AWS S3, etc.)
+STORAGE_DRIVER=s3
+S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com   # Neon Object Storage endpoint
+S3_REGION=ap-southeast-1
+S3_BUCKET=trf-documents
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+# Force path-style addressing (required for Neon Object Storage)
+S3_FORCE_PATH_STYLE=true
+```
+
+The server validates these at startup and fails with a clear message if any are
+missing when `STORAGE_DRIVER=s3`. Keys are never logged.
+
+### Migrating existing files
+
+If you are switching from local storage to S3, run the migration script to
+upload all existing PDFs to the bucket:
+
+```bash
+npm run migrate:files -w @trf/server
+```
+
+This script:
+- Enumerates all files referenced in the database (`ard_assignment_results` + `trf_documents`)
+- Uploads each local file to the bucket under the same key (`ard-results/<name>` or `trf-documents/<name>`)
+- Verifies by comparing file sizes
+- Lists files in the database with no local file, and local files not in the database
+- Is idempotent (skips already-uploaded files)
+- **Never deletes local files** — you can verify the migration before removing them
+- Prints a summary
+
+For a dry run (no changes):
+
+```bash
+npm run migrate:files -w @trf/server -- --dry-run
+```
+
+### Backups
+
+**The PDFs must be included in backups alongside the database.** The database
+stores only the file names and metadata; the actual PDF content lives in the
+bucket. A database-only backup would lose all generated documents.
+
+Options for backing up the bucket:
+1. **Neon Object Storage built-in replication:** Enable cross-region replication
+   to a second bucket in another region.
+2. **Periodic sync to server disk:** Run a scheduled job that syncs the bucket
+   to a local directory, then include that directory in the normal `npm run backup`.
+3. **Third-party backup tools:** Use tools like `rclone` or `aws s3 sync` to
+   mirror the bucket to another S3-compatible store or local NAS.
+
+### Cost estimate
+
+Neon Object Storage pricing (Singapore region):
+- **Storage:** ~$0.023 per GB-month
+- **Requests:** Free (Class A and Class B operations)
+- **Data transfer out:** ~$0.09 per GB (first 10 TB/month)
+
+For a typical lab generating ~1 GB of PDFs per month, expect **~$0.023/month**
+for storage plus negligible request costs. The cost scales linearly with data.
+
+### Health check
+
+When `STORAGE_DRIVER=s3`, the `/api/health/ready` endpoint also verifies the
+bucket is reachable with a cheap HEAD request. If the bucket is unreachable,
+the endpoint returns `503` with `storage: "unavailable"` and a `storageError`
+field describing the problem.
+
+## 9. Logs
 
 `LOG_DIR` holds one file per day: `api-YYYY-MM-DD.log`, with 30 days kept and
 older files removed automatically. Passwords, tokens and `Authorization` headers
 are redacted before anything is written.
 
-## 8. Upgrading
+## 10. Upgrading
 
 ```bash
 git pull
@@ -175,7 +318,7 @@ is the one step where a mistake is not undoable with git.
 The desktop client is installed per PC from the installer; see
 `docs/installer.md`. Employees upgrade by running the new installer.
 
-## 9. Troubleshooting
+## 11. Troubleshooting
 
 **Client says "Company server is unavailable."**
 The client could not reach the API at all. From the PC, open

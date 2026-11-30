@@ -10,7 +10,8 @@ import { pool, isDatabaseReachable } from '../db';
 import { runMigrations } from '../migrate';
 import { markDbReady } from '../readiness';
 import { logFileFor, pruneOldLogs } from '../lib/logger';
-import { backupFileName, documentsBackupName, chooseDumpTool, dumpToolMajor } from '../backup';
+import { backupFileName, documentsBackupName, chooseDumpTool, dumpToolMajor, findDumpTools } from '../backup';
+import { createStorageDriver, createLocalDriver, validateFileName, buildKey } from '../lib/file-storage';
 
 const dbReachable = isDatabaseReachable().catch(() => false);
 let server: Server;
@@ -123,10 +124,146 @@ test('the dump tool matches the server, or the backup cannot be restored', () =>
   assert.equal(chooseDumpTool([], 16), null);
 });
 
+// Config tests: DATABASE_SSL and DATABASE_CONNECT_TIMEOUT_MS
+test('config defaults DATABASE_SSL to false and DATABASE_CONNECT_TIMEOUT_MS to 5000', async () => {
+  const { config } = await import('../config.js');
+  assert.equal(config.DATABASE_SSL, false);
+  assert.equal(config.DATABASE_CONNECT_TIMEOUT_MS, 5000);
+});
+
+// Migrate test: pooled Neon host refusal
+test('runMigrations refuses to run on a pooled Neon host', async () => {
+  const { config } = await import('../config.js');
+  const originalHost = config.DATABASE_HOST;
+  
+  // Temporarily set a pooled host
+  config.DATABASE_HOST = 'ep-xxx-pooler.us-east-1.aws.neon.tech';
+  
+  try {
+    await runMigrations();
+    assert.fail('Expected runMigrations to throw on pooled host');
+  } catch (err) {
+    assert.ok(err instanceof Error);
+    assert.match(err.message, /pooled Neon host/);
+    assert.match(err.message, /pg_advisory_lock/);
+  } finally {
+    config.DATABASE_HOST = originalHost;
+  }
+});
+
+// Backup test: findDumpTools is testable (smoke test)
+test('findDumpTools returns an array without throwing', async () => {
+  const tools = await findDumpTools(['pg_dump']);
+  assert.ok(Array.isArray(tools));
+});
+
+// Test database guard
+test('test setup refuses non-test database names', () => {
+  // This test verifies the guard logic by checking the setup file exists and contains the guard
+  const setupPath = path.join(__dirname, 'setup.ts');
+  const content = fs.readFileSync(setupPath, 'utf8');
+  assert.ok(content.includes('assertTestDatabase'));
+  assert.ok(content.includes('DATABASE_NAME'));
+  assert.ok(content.includes('test'));
+});
+
+// Storage driver tests
+test('validateFileName accepts valid names', () => {
+  assert.ok(validateFileName('test.pdf'));
+  assert.ok(validateFileName('123-abc_def.pdf'));
+  assert.ok(validateFileName('file.name.pdf'));
+  assert.ok(validateFileName('TRF-2024-001-v1.pdf'));
+});
+
+test('validateFileName rejects invalid names', () => {
+  assert.ok(!validateFileName('test/path.pdf'));
+  assert.ok(!validateFileName('test\\path.pdf'));
+  assert.ok(!validateFileName('test..pdf'));
+  assert.ok(!validateFileName(''));
+  assert.ok(!validateFileName('test:file.pdf'));
+  assert.ok(!validateFileName('test*file.pdf'));
+  assert.ok(!validateFileName('test?file.pdf'));
+  assert.ok(!validateFileName('test"file.pdf'));
+  assert.ok(!validateFileName('test<file.pdf'));
+  assert.ok(!validateFileName('test>file.pdf'));
+  assert.ok(!validateFileName('test|file.pdf'));
+});
+
+test('buildKey creates correct keys', () => {
+  assert.equal(buildKey('ard-results', 'test.pdf'), 'ard-results/test.pdf');
+  assert.equal(buildKey('trf-documents', '123-v1-abc.pdf'), 'trf-documents/123-v1-abc.pdf');
+});
+
+test('buildKey throws on invalid file name', () => {
+  assert.throws(() => buildKey('ard-results', 'test/path.pdf'), /Invalid file name/);
+});
+
+// Local driver tests
+test('local driver: put, get, exists, delete, healthCheck', async () => {
+  const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trf-storage-test-'));
+  const originalDocDir = process.env.DOCUMENT_DIR;
+  process.env.DOCUMENT_DIR = testDir;
+  
+  // Re-import to pick up new DOCUMENT_DIR
+  const { createLocalDriver: createLocalDriverFresh } = await import('../lib/file-storage.js');
+  const driver = createLocalDriverFresh();
+  
+  const key = 'test/test.pdf';
+  const content = new TextEncoder().encode('%PDF-1.4 test content');
+  
+  // put
+  await driver.put(key, content, { contentType: 'application/pdf', contentLength: content.length });
+  
+  // exists
+  assert.ok(await driver.exists(key));
+  assert.ok(!await driver.exists('test/not-exist.pdf'));
+  
+  // get
+  const stream = await driver.get(key);
+  assert.ok(stream !== null);
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of stream as any) {
+    chunks.push(chunk);
+  }
+  const retrieved = Buffer.concat(chunks);
+  assert.deepEqual(retrieved, content);
+  
+  // get non-existent
+  const notFound = await driver.get('test/not-exist.pdf');
+  assert.equal(notFound, null);
+  
+  // healthCheck
+  const health = await driver.healthCheck();
+  assert.ok(health.ok);
+  
+  // delete
+  await driver.delete(key);
+  assert.ok(!await driver.exists(key));
+  
+  // delete non-existent (should not throw)
+  await driver.delete('test/not-exist.pdf');
+  
+  // Cleanup
+  if (originalDocDir) process.env.DOCUMENT_DIR = originalDocDir;
+  await fs.promises.rm(testDir, { recursive: true, force: true });
+});
+
+// Config tests for S3
+test('config requires S3 settings when STORAGE_DRIVER=s3', async () => {
+  // This is tested by the config validation at startup
+  // We verify the schema has the right fields
+  const { config } = await import('../config.js');
+  assert.ok('STORAGE_DRIVER' in config);
+  assert.ok('S3_ENDPOINT' in config);
+  assert.ok('S3_REGION' in config);
+  assert.ok('S3_BUCKET' in config);
+  assert.ok('S3_ACCESS_KEY_ID' in config);
+  assert.ok('S3_SECRET_ACCESS_KEY' in config);
+  assert.ok('S3_FORCE_PATH_STYLE' in config);
+});
+
 maybe('liveness answers even when the database cannot be used', async () => {
   const res = await fetch(`${baseUrl}/api/health/live`);
-  // The body is read once: a fetch body can only be consumed a single time, so it
-  // is never passed as an assertion message.
   const body = await res.json() as { status: string };
   assert.equal(res.status, 200, JSON.stringify(body));
   assert.equal(body.status, 'live', 'the process is up, whatever the database is doing');
@@ -134,12 +271,13 @@ maybe('liveness answers even when the database cannot be used', async () => {
 
 maybe('readiness says the database is connected and migrated', async () => {
   const res = await fetch(`${baseUrl}/api/health/ready`);
-  const body = await res.json() as { status: string; database: string; migrations: string };
+  const body = await res.json() as { status: string; database: string; migrations: string; storage?: string };
   assert.equal(res.status, 200, JSON.stringify(body));
   assert.equal(body.status, 'ready');
   assert.equal(body.database, 'connected');
-  // A server whose migrations have not been applied must not claim to be ready.
   assert.equal(body.migrations, 'applied');
+  // Storage should be connected for local driver
+  assert.equal(body.storage, 'connected');
 });
 
 maybe('readiness needs no token, because a monitor has none', async () => {

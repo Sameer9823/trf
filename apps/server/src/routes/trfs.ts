@@ -1,8 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { EmployeeProfile, TrfListPage, TrfStatus, TrfStatusHistoryEntry, ArdStatusHistoryEntry } from '@trf/shared';
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
 import {
    MESSAGES, PRIORITIES, TRF_STATUS_TRANSITIONS, canTransitionTrf,
@@ -25,8 +23,9 @@ import {
 } from '../lib/trf-query.js';
 import { authenticate, currentEmployee, requirePermission, requireTrfCreate, requireTrfEdit, requireArdEdit, requireTrfDelete, requireRole, requireAdminApproval, validateBody } from '../middleware/auth.js';
 import { scopeFor, trfScopeClause, type TrfScope } from '../lib/trf-scope.js';
-import { config, DOCUMENT_DIR } from '../config.js';
+import { config } from '../config.js';
 import { readPdfBody } from '../lib/read-pdf-body.js';
+import { createStorageDriver, buildKey, validateFileName } from '../lib/file-storage.js';
 
 const trfsRouter = Router();
 trfsRouter.use(authenticate);
@@ -413,7 +412,7 @@ async function loadVisibleTrf(id: number, employee: EmployeeProfile): Promise<Tr
     `SELECT ${TRF_DETAIL_SELECT}, (${OVERDUE_SQL}) AS is_overdue ${TRF_DETAIL_FROM} ${whereClause}`, params,
   );
   const row = result.rows[0];
-  if (!row) throw forbidden();
+  if (!row) throw notFound();
   return row;
 }
 
@@ -451,10 +450,8 @@ trfsRouter.post('/', requireTrfCreate(), validateBody(createSchema), async (req,
         sampleReceivedDate: 'The sample received date cannot be earlier than the TRF date.',
       });
     }
-    // Required Completion Date: drop if it's before the TRF date (historical behavior)
-    if (body.requiredCompletionDate && body.trfDate && body.requiredCompletionDate < body.trfDate) {
-      body.requiredCompletionDate = null;
-    }
+    // Required Completion Date: always store NULL on create. AGM sets it later via PATCH.
+    body.requiredCompletionDate = null;
     if (body.expiryDate && body.manufacturingDate && body.expiryDate <= body.manufacturingDate) {
        throw badRequest('The expiry date must be after the manufacturing date.', {
          expiryDate: 'The expiry date must be later than the manufacturing date.',
@@ -528,8 +525,8 @@ const inserted = await client.query<{ id: number }>(
              $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, ${initialLockedAt}, ${initialLockedBy}, $31, $32, $33, $34, $35)
            RETURNING id`,
 [trfNumber, body.trfDate, body.customerId, body.productId,
-            body.batchNumber ?? null, body.sampleQuantity ?? null, body.sampleReceivedDate ?? null,
-            body.requiredCompletionDate ?? null, body.priority, body.requestedAnalysis ?? null,
+             body.batchNumber ?? null, body.sampleQuantity ?? null, body.sampleReceivedDate ?? null,
+             null, body.priority, body.requestedAnalysis ?? null,
            body.specialInstructions ?? null, body.departmentId ?? user.departmentId ?? null,
            body.remarks ?? null, body.batchSize ?? null, body.dosageForm ?? null,
            body.manufacturingLocation ?? null, body.labelClaim ?? null, body.packSize ?? null,
@@ -1703,9 +1700,9 @@ trfsRouter.post('/:id/ard-submit', requirePermission('trf.changeStatus'), valida
         newValue: { finalApprovalStatus: 'Pending', workflowStatus: 'Completed', note: body.note ?? null },
       });
 
-      // Notify AGM-role reviewers and Admins with AGM/GM/COO designation
+      // Notify AGM-role reviewers: Admin or AGM role WITH a senior designation (AGM, GM, COO)
       const agmRows = await client.query<{ id: number }>(
-        `SELECT id FROM employees WHERE (role = 'AGM' OR (role = 'Admin' AND designation IN ('AGM','GM','COO'))) AND is_active = TRUE`
+        `SELECT id FROM employees WHERE role IN ('Admin', 'AGM') AND designation IN ('AGM','GM','COO') AND is_active = TRUE`
       );
       for (const agm of agmRows.rows) {
         await notifyEmployee(client, agm.id, 'final_approval_needed', 'TRF ready for final approval',
@@ -2071,7 +2068,7 @@ trfsRouter.post('/:id/print-log', requirePermission('trf.view'), async (req, res
 
 /**
  * Upload a generated PDF document for a TRF.
- * The server generates the filename and stores the file under DOCUMENT_DIR.
+ * The server generates the filename and stores the file in the configured storage.
  * Only users who can edit/approve the TRF (Formulation or ARD approval roles) may upload.
  * Accepts raw application/pdf body (max 10 MB), validates %PDF- magic bytes.
  */
@@ -2105,21 +2102,24 @@ trfsRouter.post('/:id/document', requireTrfEdit(), async (req, res, next) => {
     // Generate server-side filename: <trfId>-v<version>-<random>.pdf
     const randomSuffix = crypto.randomBytes(8).toString('hex');
     const generatedFileName = `${id}-v${trf.rows[0].version}-${randomSuffix}.pdf`;
-    const relativePath = generatedFileName;
 
-    // Ensure DOCUMENT_DIR exists
-    await fs.promises.mkdir(DOCUMENT_DIR, { recursive: true });
-
-    // Write file to DOCUMENT_DIR
-    const absolutePath = path.join(DOCUMENT_DIR, generatedFileName);
-    // Security: verify the resolved path stays inside DOCUMENT_DIR
-    const resolvedPath = path.resolve(absolutePath);
-    const resolvedDocDir = path.resolve(DOCUMENT_DIR);
-    if (!resolvedPath.startsWith(resolvedDocDir + path.sep) && resolvedPath !== resolvedDocDir) {
-      throw new AppError(500, 'INTERNAL_ERROR', 'Generated path escapes document directory.');
+    // Validate file name (no path separators, no traversal)
+    if (!validateFileName(generatedFileName)) {
+      throw new AppError(500, 'INTERNAL_ERROR', 'Generated file name is invalid.');
     }
 
-    await fs.promises.writeFile(resolvedPath, pdfBuffer);
+    const objectKey = buildKey('trf-documents', generatedFileName);
+
+    // Upload to storage
+    const driver = await createStorageDriver();
+    try {
+      await driver.put(objectKey, pdfBuffer, {
+        contentType: 'application/pdf',
+        contentLength: pdfBuffer.length,
+      });
+    } catch (err) {
+      throw new AppError(500, 'STORAGE_ERROR', 'Failed to upload file to storage.');
+    }
 
     // Store in database
     await withTransaction(async (client) => {
@@ -2128,7 +2128,7 @@ trfsRouter.post('/:id/document', requireTrfEdit(), async (req, res, next) => {
          VALUES ($1, $2, $3, $4, 'application/pdf', $5, $6, 'generated')
          ON CONFLICT (trf_id, version) WHERE status IN ('generated', 'regenerated')
          DO UPDATE SET relative_path = $2, file_name = $3, file_size = $4, mime_type = 'application/pdf', generated_by = $5, generated_at = NOW(), status = 'generated', error_message = NULL`,
-        [id, relativePath, generatedFileName, pdfBuffer.length, trf.rows[0].version, user.id]
+        [id, generatedFileName, generatedFileName, pdfBuffer.length, trf.rows[0].version, user.id]
       );
 
       await writeAudit(client, {
@@ -2175,7 +2175,7 @@ trfsRouter.get('/:id/document', requirePermission('trf.view'), async (req, res, 
 
 /**
  * Download the generated PDF for a TRF.
- * Resolves relative_path against DOCUMENT_DIR and verifies it stays inside.
+ * Streams the file from the configured storage.
  * Sanitizes the download filename using RFC 5987 encoding.
  * Enforces the same visibility scope as the TRF list (trf.view + scopeFor).
  */
@@ -2196,22 +2196,20 @@ trfsRouter.get('/:id/document/download', requirePermission('trf.view'), async (r
       throw notFound();
     }
 
-    const relativePath = doc.rows[0].relative_path;
     const fileName = doc.rows[0].file_name;
     const mimeType = doc.rows[0].mime_type;
 
-    // Security: resolve path and verify it stays inside DOCUMENT_DIR
-    const absolutePath = path.join(DOCUMENT_DIR, relativePath);
-    const resolvedPath = path.resolve(absolutePath);
-    const resolvedDocDir = path.resolve(DOCUMENT_DIR);
-    if (!resolvedPath.startsWith(resolvedDocDir + path.sep) && resolvedPath !== resolvedDocDir) {
-      throw notFound(); // Don't reveal internal structure
+    // Validate file name (no path separators, no traversal)
+    if (!validateFileName(fileName)) {
+      throw notFound();
     }
 
-    // Check if file exists
-    try {
-      await fs.promises.access(resolvedPath, fs.constants.R_OK);
-    } catch {
+    const objectKey = buildKey('trf-documents', fileName);
+
+    // Get file from storage
+    const driver = await createStorageDriver();
+    const fileStream = await driver.get(objectKey);
+    if (!fileStream) {
       throw notFound();
     }
 
@@ -2222,9 +2220,7 @@ trfsRouter.get('/:id/document/download', requirePermission('trf.view'), async (r
     res.setHeader('Content-Disposition', `attachment; filename="${sanitizedName}"; filename*=UTF-8''${encodedName}`);
 
     // Stream the file
-    const fileStream = fs.createReadStream(resolvedPath);
-    fileStream.on('error', (err) => next(err));
-    fileStream.pipe(res);
+    (fileStream as any).pipe(res);
   } catch (err) {
     next(err);
   }

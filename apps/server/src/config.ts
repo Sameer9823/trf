@@ -8,6 +8,12 @@ function parseEmailSecure(val: string | undefined): boolean {
   return v === 'true' || v === '1';
 }
 
+function parseBool(val: string | undefined): boolean {
+  if (!val) return false; // default
+  const v = val.trim().toLowerCase();
+  return v === 'true' || v === '1';
+}
+
 const schema = z.object({
   API_HOST: z.string().default('0.0.0.0'),
   API_PORT: z.coerce.number().int().default(4000),
@@ -18,6 +24,10 @@ const schema = z.object({
   DATABASE_USER: z.string().min(1),
   DATABASE_PASSWORD: z.string().min(1),
   DATABASE_POOL_MAX: z.coerce.number().int().default(10),
+  /** Use SSL/TLS for PostgreSQL connection (e.g., for Neon). Certificate verification is ON. */
+  DATABASE_SSL: z.string().optional().transform(parseBool).default('false'),
+  /** Connection timeout in ms. 10000 is safer if the database may be waking up (e.g., Neon scale-to-zero). */
+  DATABASE_CONNECT_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
   /** Required from Phase 2 on: signing access and refresh tokens. */
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
   JWT_ACCESS_TTL: z.string().default('15m'),
@@ -39,10 +49,24 @@ const schema = z.object({
   EMAIL_FROM: z.string().email().optional(),
   /** Frontend URL for password reset links */
   FRONTEND_URL: z.string().url().optional(),
-  /** Directory where generated TRF PDF documents are stored. */
+  /** Directory where generated TRF PDF documents are stored (used only when STORAGE_DRIVER=local). */
   DOCUMENT_DIR: z.string().default('./storage/documents'),
   /** Allowed CORS origin for the Electron app. Defaults to a restrictive value. */
   CORS_ORIGIN: z.string().url().optional(),
+  /** Storage driver: 'local' (default, uses DOCUMENT_DIR) or 's3' (uses S3-compatible bucket). */
+  STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
+  /** S3-compatible endpoint (e.g., https://<account>.r2.cloudflarestorage.com). Required when STORAGE_DRIVER=s3. */
+  S3_ENDPOINT: z.string().url().optional(),
+  /** S3 region (e.g., ap-southeast-1). Required when STORAGE_DRIVER=s3. */
+  S3_REGION: z.string().min(1).optional(),
+  /** S3 bucket name. Required when STORAGE_DRIVER=s3. */
+  S3_BUCKET: z.string().min(1).optional(),
+  /** S3 access key ID. Required when STORAGE_DRIVER=s3. */
+  S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+  /** S3 secret access key. Required when STORAGE_DRIVER=s3. */
+  S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  /** Force path-style addressing (required for Neon Object Storage). Default true. */
+  S3_FORCE_PATH_STYLE: z.string().optional().transform(parseBool).default('true'),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -51,8 +75,19 @@ if (!parsed.success) {
   console.error(`Invalid server configuration. Check these variables in .env: ${missing}`);
   process.exit(1);
 }
+
+// Validate S3 settings when using S3 driver
+if (parsed.data.STORAGE_DRIVER === 's3') {
+  const required: (keyof typeof parsed.data)[] = ['S3_ENDPOINT', 'S3_REGION', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'];
+  const missing = required.filter((k) => !parsed.data[k]);
+  if (missing.length > 0) {
+    console.error(`STORAGE_DRIVER=s3 requires: ${missing.join(', ')}`);
+    process.exit(1);
+  }
+}
+
 export const config = parsed.data;
 export const APP_VERSION = '0.2.0';
 
-/** Absolute path to the document directory, resolved once at startup. */
+/** Absolute path to the document directory, resolved once at startup (used only for local driver). */
 export const DOCUMENT_DIR = path.resolve(config.DOCUMENT_DIR);

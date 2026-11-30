@@ -1,8 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
+import path from 'node:path';
 import type {
   ArdTestAssignment,
   ArdTestAssignmentAnalyst,
@@ -19,10 +18,10 @@ import { AppError, badRequest, conflict, forbidden, notFound, versionConflict } 
 import { writeAudit } from '../lib/audit.js';
 import { createNotification, notifyEmployee, notifyFinalApprovalNeeded } from '../lib/notifications.js';
 import { authenticate, currentEmployee, requirePermission, requireAssignmentsManage, requireReassign, validateBody } from '../middleware/auth.js';
-import { DOCUMENT_DIR } from '../config.js';
 import { testOverdueSql, TEST_OVERDUE_SQL } from '../lib/ard-workload-sql.js';
 import { readPdfBody } from '../lib/read-pdf-body.js';
 import { dateOnly, today as todayLocal } from '../lib/dates.js';
+import { createStorageDriver, buildKey, validateFileName } from '../lib/file-storage.js';
 
 export const ardAssignmentsRouter = Router();
 ardAssignmentsRouter.use(authenticate);
@@ -877,7 +876,7 @@ const blank = (v: string | null | undefined) => (v && v.trim() ? v.trim() : null
 /** The active administrators who hold an AGM-level designation: the people who review results and complete a TRF. */
 async function agmReviewers(client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: { id: number }[] }> }) {
   const rows = await client.query(
-    `SELECT id FROM employees WHERE (role = 'AGM' OR (role = 'Admin' AND designation IN ('AGM','GM','COO'))) AND is_active = TRUE`);
+    `SELECT id FROM employees WHERE role IN ('Admin', 'AGM') AND designation IN ('AGM','GM','COO') AND is_active = TRUE`);
   return rows.rows.map((r) => r.id);
 }
 
@@ -1014,7 +1013,9 @@ ardAssignmentsRouter.post('/:id/result-file', async (req, res, next) => {
   const viewer = currentEmployee(req);
   // Bookkeeping for the file this request writes, so a rollback can delete the
   // orphan and a commit can delete the file it replaced.
-  const files: { replaced: string | null; saved: string | null } = { replaced: null, saved: null };
+  let uploaded = false;
+  let generatedFileName = '';
+  let oldFileKey: string | null = null;
   try {
     const assignmentId = Number(req.params.id);
     if (!Number.isInteger(assignmentId) || assignmentId <= 0) throw notFound('This test assignment could not be found.');
@@ -1057,22 +1058,27 @@ ardAssignmentsRouter.post('/:id/result-file', async (req, res, next) => {
         throw new AppError(409, 'RESULT_AWAITING_REVIEW', 'A result for this test is already waiting for AGM review.');
       }
 
-      // Save under DOCUMENT_DIR/ard-results/ with a server-generated name. Only
-      // the file name goes in the database; the folder is rebuilt in code, so the
-      // stored value has no separator for the CHECK constraint to reject.
-      const ardResultsDir = path.join(DOCUMENT_DIR, 'ard-results');
-      await fs.promises.mkdir(ardResultsDir, { recursive: true });
+      // Generate server-side filename: <assignmentId>-<random>.pdf
       const randomSuffix = crypto.randomBytes(8).toString('hex');
-      const generatedFileName = `${assignmentId}-${randomSuffix}.pdf`;
-      const resolvedPath = path.resolve(path.join(ardResultsDir, generatedFileName));
-      const resolvedDir = path.resolve(ardResultsDir);
-      if (!resolvedPath.startsWith(resolvedDir + path.sep)) {
-        throw new AppError(500, 'INTERNAL_ERROR', 'Generated path escapes document directory.');
+      generatedFileName = `${assignmentId}-${randomSuffix}.pdf`;
+      
+      // Validate file name (no path separators, no traversal)
+      if (!validateFileName(generatedFileName)) {
+        throw new AppError(500, 'INTERNAL_ERROR', 'Generated file name is invalid.');
       }
-      await fs.promises.writeFile(resolvedPath, pdfBuffer);
-      files.saved = resolvedPath;
-      if (existing?.file_relative_path) {
-        files.replaced = path.resolve(path.join(ardResultsDir, path.basename(existing.file_relative_path.replace(/\\/g, '/'))));
+      
+      const objectKey = buildKey('ard-results', generatedFileName);
+      
+      // Upload to storage first, then insert DB row
+      const driver = await createStorageDriver();
+      try {
+        await driver.put(objectKey, pdfBuffer, {
+          contentType: 'application/pdf',
+          contentLength: pdfBuffer.length,
+        });
+        uploaded = true;
+      } catch (err) {
+        throw new AppError(500, 'STORAGE_ERROR', 'Failed to upload file to storage.');
       }
 
       // Store file info in ard_assignment_results (UPSERT).
@@ -1096,18 +1102,27 @@ ardAssignmentsRouter.post('/:id/result-file', async (req, res, next) => {
         newValue: { test: assignment.test_name, fileName: generatedFileName, fileSize: pdfBuffer.length },
       });
 
-      return assignment.trf_id;
+      // Track old file for deletion after commit
+      if (existing?.file_relative_path) {
+        oldFileKey = buildKey('ard-results', path.basename(existing.file_relative_path.replace(/\\/g, '/')));
+      }
+
+      return { trfId: assignment.trf_id, oldFileKey };
     });
 
-    // Committed: the file this upload replaced is now safe to remove (best effort).
-    if (files.replaced && files.replaced !== files.saved) {
-      await fs.promises.rm(files.replaced, { force: true }).catch(() => undefined);
+    // Committed: delete the old file this upload replaced (best effort).
+    if (trfId && oldFileKey) {
+      const driver = await createStorageDriver();
+      await driver.delete(oldFileKey).catch(() => undefined);
     }
 
     res.status(201).json({ ok: true, assignmentId, trfId });
   } catch (err) {
-    // Rolled back after the new file was written: remove the orphan.
-    if (files.saved) await fs.promises.rm(files.saved, { force: true }).catch(() => undefined);
+    // Rolled back after the new file was uploaded: remove the orphan.
+    if (uploaded && generatedFileName) {
+      const driver = await createStorageDriver();
+      await driver.delete(buildKey('ard-results', generatedFileName)).catch(() => undefined);
+    }
     next(err);
   }
 });
@@ -1140,20 +1155,18 @@ ardAssignmentsRouter.get('/:id/result-file', async (req, res, next) => {
       if (!mine.rowCount) throw notFound('No PDF file has been uploaded for this test yet.');
     }
 
-    // Resolve the file name against DOCUMENT_DIR/ard-results/. Older rows stored
-    // the folder too (with either separator), so reduce to the base name first.
-    const ardResultsDir = path.join(DOCUMENT_DIR, 'ard-results');
+    // Build object key from stored file name (validated on upload)
     const fileName = path.basename(row.file_relative_path.replace(/\\/g, '/'));
-    const resolvedPath = path.resolve(path.join(ardResultsDir, fileName));
-    const resolvedDir = path.resolve(ardResultsDir);
-    if (!resolvedPath.startsWith(resolvedDir + path.sep) && resolvedPath !== resolvedDir) {
+    if (!validateFileName(fileName)) {
       throw notFound('The PDF file for this test could not be found.');
     }
+    const objectKey = buildKey('ard-results', fileName);
 
-    try {
-      await fs.promises.access(resolvedPath, fs.constants.R_OK);
-    } catch {
-      throw notFound('The PDF file for this test is no longer on disk.');
+    // Get file from storage
+    const driver = await createStorageDriver();
+    const fileStream = await driver.get(objectKey);
+    if (!fileStream) {
+      throw notFound('The PDF file for this test is no longer in storage.');
     }
 
     // Sanitize filename for Content-Disposition (RFC 5987).
@@ -1171,9 +1184,7 @@ ardAssignmentsRouter.get('/:id/result-file', async (req, res, next) => {
       });
     });
 
-    const fileStream = fs.createReadStream(resolvedPath);
-    fileStream.on('error', (err) => next(err));
-    fileStream.pipe(res);
+    (fileStream as any).pipe(res);
   } catch (err) { next(err); }
 });
 
