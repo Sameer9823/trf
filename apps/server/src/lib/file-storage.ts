@@ -1,7 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { config, DOCUMENT_DIR } from '../config.js';
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
+import { config } from '../config.js';
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadObjectCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
+
+/** Resolves the document directory, using process.env override for testing. */
+function getDocumentDir(): string {
+  return path.resolve(process.env.DOCUMENT_DIR ?? config.DOCUMENT_DIR);
+}
 
 export interface FileMeta {
   contentType: string;
@@ -39,7 +44,7 @@ export function buildKey(kind: string, fileName: string): string {
 export function createLocalDriver(): StorageDriver {
   return {
     async put(key: string, body: Uint8Array | ReadableStream, _meta: FileMeta): Promise<string> {
-      const fullPath = path.join(DOCUMENT_DIR, key);
+      const fullPath = path.join(getDocumentDir(), key);
       const dir = path.dirname(fullPath);
       await fs.mkdir(dir, { recursive: true });
 
@@ -56,11 +61,22 @@ export function createLocalDriver(): StorageDriver {
     },
 
     async get(key: string): Promise<ReadableStream | null> {
-      const fullPath = path.join(DOCUMENT_DIR, key);
+      const fullPath = path.join(getDocumentDir(), key);
       try {
         await fs.access(fullPath, fs.constants.R_OK);
       } catch {
-        return null;
+        // Fallback: check for file directly under DOCUMENT_DIR (legacy company-server layout)
+        // e.g., DOCUMENT_DIR/fileName instead of DOCUMENT_DIR/trf-documents/fileName
+        const fileName = path.basename(key);
+        const legacyPath = path.join(getDocumentDir(), fileName);
+        try {
+          await fs.access(legacyPath, fs.constants.R_OK);
+          const fileHandle = await fs.open(legacyPath, 'r');
+          const stream = fileHandle.createReadStream();
+          return stream as unknown as ReadableStream;
+        } catch {
+          return null;
+        }
       }
       const fileHandle = await fs.open(fullPath, 'r');
       const stream = fileHandle.createReadStream();
@@ -68,24 +84,32 @@ export function createLocalDriver(): StorageDriver {
     },
 
     async delete(key: string): Promise<void> {
-      const fullPath = path.join(DOCUMENT_DIR, key);
+      const fullPath = path.join(getDocumentDir(), key);
       await fs.rm(fullPath, { force: true }).catch(() => undefined);
     },
 
     async exists(key: string): Promise<boolean> {
-      const fullPath = path.join(DOCUMENT_DIR, key);
+      const fullPath = path.join(getDocumentDir(), key);
       try {
         await fs.access(fullPath, fs.constants.R_OK);
         return true;
       } catch {
-        return false;
+        // Fallback: check for file directly under DOCUMENT_DIR (legacy company-server layout)
+        const fileName = path.basename(key);
+        const legacyPath = path.join(getDocumentDir(), fileName);
+        try {
+          await fs.access(legacyPath, fs.constants.R_OK);
+          return true;
+        } catch {
+          return false;
+        }
       }
     },
 
     async healthCheck(): Promise<{ ok: boolean; error?: string }> {
       try {
-        await fs.mkdir(DOCUMENT_DIR, { recursive: true });
-        const testFile = path.join(DOCUMENT_DIR, '.health-check');
+        await fs.mkdir(getDocumentDir(), { recursive: true });
+        const testFile = path.join(getDocumentDir(), '.health-check');
         await fs.writeFile(testFile, 'ok');
         await fs.rm(testFile, { force: true });
         return { ok: true };
@@ -163,9 +187,8 @@ export function createS3Driver(): StorageDriver {
 
     async healthCheck(): Promise<{ ok: boolean; error?: string }> {
       try {
-        const command = new HeadObjectCommand({
+        const command = new HeadBucketCommand({
           Bucket: config.S3_BUCKET,
-          Key: '',
         });
         await client.send(command);
         return { ok: true };

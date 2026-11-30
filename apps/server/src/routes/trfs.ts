@@ -2219,8 +2219,17 @@ trfsRouter.get('/:id/document/download', requirePermission('trf.view'), async (r
     res.setHeader('Content-Type', mimeType);
     res.setHeader('Content-Disposition', `attachment; filename="${sanitizedName}"; filename*=UTF-8''${encodedName}`);
 
-    // Stream the file
-    (fileStream as any).pipe(res);
+    // Stream the file with error handling
+    const stream = fileStream as any;
+    stream.on('error', (err: Error) => {
+      console.error('File stream error during download:', err.message);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to stream file' });
+      } else {
+        res.destroy();
+      }
+    });
+    stream.pipe(res);
   } catch (err) {
     next(err);
   }

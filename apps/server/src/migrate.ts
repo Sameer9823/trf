@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pool } from './db.js';
+import { migratePool } from './db.js';
 import { config } from './config.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -15,17 +15,22 @@ function isPooledNeonHost(host: string): boolean {
 }
 
 export async function runMigrations(): Promise<string[]> {
+  // Determine the host that will be used for migrations.
+  const migrateHost = config.DATABASE_MIGRATE_HOST ?? config.DATABASE_HOST;
+  
   // Refuse to run migrations on a pooled Neon connection - advisory locks don't work through pgbouncer.
-  if (isPooledNeonHost(config.DATABASE_HOST)) {
+  // Only refuse if there's no separate migrate host configured (i.e., both are pooled).
+  if (isPooledNeonHost(migrateHost)) {
     throw new Error(
-      `Refusing to run migrations on a pooled Neon host (${config.DATABASE_HOST}). ` +
+      `Refusing to run migrations on a pooled Neon host (${migrateHost}). ` +
       `Migrations require a direct (non-pooled) connection because they use pg_advisory_lock, ` +
-      `which only works on a direct connection. Use the direct connection host from your Neon dashboard ` +
-      `(the one without '-pooler' in the hostname).`
+      `which only works on a direct connection. ` +
+      `Set DATABASE_MIGRATE_HOST to the direct connection host from your Neon dashboard ` +
+      `(the one without '-pooler' in the hostname), or use a non-pooled DATABASE_HOST.`
     );
   }
 
-  const client = await pool.connect();
+  const client = await migratePool.connect();
   const applied: string[] = [];
   try {
     await client.query('SELECT pg_advisory_lock($1)', [LOCK_KEY]);
@@ -57,6 +62,6 @@ export async function runMigrations(): Promise<string[]> {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   runMigrations()
-    .then((a) => { console.log(a.length ? `Done. ${a.length} migration(s) applied.` : 'Database is up to date.'); return pool.end(); })
+    .then((a) => { console.log(a.length ? `Done. ${a.length} migration(s) applied.` : 'Database is up to date.'); return migratePool.end(); })
     .catch((e) => { console.error(e.message); process.exit(1); });
 }

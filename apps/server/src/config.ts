@@ -28,6 +28,11 @@ const schema = z.object({
   DATABASE_SSL: z.string().optional().transform(parseBool).default('false'),
   /** Connection timeout in ms. 10000 is safer if the database may be waking up (e.g., Neon scale-to-zero). */
   DATABASE_CONNECT_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
+  /** Optional: separate host for migrations and advisory locks (direct connection).
+   * If not set, falls back to DATABASE_HOST. Set to the direct (non-pooled) host
+   * from your Neon dashboard (the one without '-pooler' in the hostname).
+   * Render: set DATABASE_HOST to the pooled host, DATABASE_MIGRATE_HOST to the direct host. */
+  DATABASE_MIGRATE_HOST: z.string().optional(),
   /** Required from Phase 2 on: signing access and refresh tokens. */
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
   JWT_ACCESS_TTL: z.string().default('15m'),

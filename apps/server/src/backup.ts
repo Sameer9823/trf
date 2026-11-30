@@ -83,7 +83,7 @@ export function dumpToolMajor(versionOutput: string): number | null {
 }
 
 /** Every pg_dump on this machine that answers, newest first. */
-async function findDumpTools(candidates: string[]): Promise<DumpTool[]> {
+export async function findDumpTools(candidates: string[]): Promise<DumpTool[]> {
   const found: DumpTool[] = [];
   for (const candidate of candidates) {
     const probe = await run(candidate, ['--version']);
