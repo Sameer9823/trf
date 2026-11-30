@@ -2,7 +2,7 @@
 
 import { isSeniorDesignation } from './designations.js';
 
-export const ROLES = ['Admin', 'GM', 'AGM', 'Manager', 'Analyst', 'Viewer'] as const;
+export const ROLES = ['Admin', 'GM', 'AGM', 'Manager', 'Analyst', 'Software Engineer', 'Viewer'] as const;
 export type Role = (typeof ROLES)[number];
 
 export const PERMISSIONS = [
@@ -152,6 +152,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'reports.view',
     'reports.export',
   ],
+  'Software Engineer': PERMISSIONS,
 };
 
 export function roleHasPermission(role: Role, permission: Permission): boolean {
@@ -159,14 +160,14 @@ export function roleHasPermission(role: Role, permission: Permission): boolean {
 }
 
 /**
- * Higher authorities: Admin, GM and AGM. The role is the trusted value;
+ * Higher authorities: Admin, GM, AGM, and Software Engineer. The role is the trusted value;
  * the AGM/GM/COO designations already resolve to the Admin role at save time
  * (see resolveAccess in the employees route), so no designation check is needed.
  * Legacy GM/AGM roles count as higher authorities.
  */
 export function isHigherAuthority(employee: { role?: Role | string | null } | null | undefined): boolean {
   const role = employee?.role;
-  return role === 'Admin' || role === 'GM' || role === 'AGM';
+  return role === 'Admin' || role === 'GM' || role === 'AGM' || role === 'Software Engineer';
 }
 
 export function permissionsForRole(role: Role): Permission[] {

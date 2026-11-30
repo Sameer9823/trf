@@ -9,17 +9,19 @@ export const DESIGNATIONS = [
   'Junior Analyst',
   'Executive',
   'Senior Executive',
+  'Software Engineer',
   'AGM',
   'GM',
   'COO',
+  'IT Administration',
 ] as const;
 export type Designation = (typeof DESIGNATIONS)[number];
 
-/** Designations that resolve to the Admin role: GM and COO only (not AGM). */
-export const ADMIN_ROLE_DESIGNATIONS: readonly Designation[] = ['GM', 'COO'];
+/** Designations that resolve to the Admin role: GM, COO, and IT Administration (not AGM). */
+export const ADMIN_ROLE_DESIGNATIONS: readonly Designation[] = ['GM', 'COO', 'IT Administration'];
 
-/** Senior designations: AGM, GM and COO. */
-export const SENIOR_DESIGNATIONS: readonly Designation[] = ['AGM', 'GM', 'COO'];
+/** Senior designations: AGM, GM, COO, and IT Administration. */
+export const SENIOR_DESIGNATIONS: readonly Designation[] = ['AGM', 'GM', 'COO', 'IT Administration'];
 
 export function isDesignation(value: string | null | undefined): value is Designation {
   return !!value && (DESIGNATIONS as readonly string[]).includes(value);
