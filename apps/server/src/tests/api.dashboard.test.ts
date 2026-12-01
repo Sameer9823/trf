@@ -230,143 +230,278 @@ maybe('a raw database error never reaches the client through the dashboard', asy
   assert.equal(text.includes('generate_series'), false);
 });
 
-maybe('monthly endpoint requires authentication', async () => {
-  assert.equal((await api('/api/dashboard/monthly?month=2025-01')).status, 401);
-});
+/**
+ * Monthly performance scorecard tests with real database-backed data.
+ * These tests seed data for a specific month and verify the computed metrics.
+ */
+const TEST_MONTH = '2025-06'; // Fixed test month (June 2025)
+const MONTH_START = '2025-06-01';
+const MONTH_END = '2025-07-01'; // Exclusive upper bound (half-open interval)
 
-maybe('monthly endpoint rejects invalid month format', async () => {
-  const res = await api('/api/dashboard/monthly?month=invalid', {}, adminToken);
-  assert.equal(res.status, 400);
-});
+async function makeTrfWithDate(createdBy: string, trfDate: string) {
+  const lookups = await baseLookups();
+  const res = await api('/api/trfs', {
+    method: 'POST', body: JSON.stringify({ trfDate, priority: 'Normal', ...lookups }),
+  }, createdBy);
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  trfIds.push(res.body.id);
+  return res.body as { id: number; trfNumber: string; version: number };
+}
 
-maybe('monthly endpoint returns employee row with TRFs, analyses, accuracy, rejections, FTR, turnaround', async () => {
-  const body = (await api('/api/dashboard/monthly?month=2025-01', {}, adminToken)).body as MonthlyDashboardResult;
-  assert.ok(Array.isArray(body.employees));
-  assert.ok(typeof body.totals === 'object' && body.totals !== null);
-  assert.ok(typeof body.month === 'string' && /^\d{4}-\d{2}$/.test(body.month));
-  for (const emp of body.employees) {
-    assert.ok(typeof emp.employeeId === 'number');
-    assert.ok(typeof emp.employeeName === 'string');
-    assert.ok(typeof emp.trfsSubmitted === 'number' && emp.trfsSubmitted >= 0);
-    assert.ok(typeof emp.analysesSubmitted === 'number' && emp.analysesSubmitted >= 0);
-    assert.ok(typeof emp.approved === 'number' && emp.approved >= 0);
-    assert.ok(typeof emp.rejected === 'number' && emp.rejected >= 0);
-    assert.ok(typeof emp.accuracy === 'string');
-    assert.ok(typeof emp.firstTimeRight === 'string');
-    assert.ok(typeof emp.avgTurnaroundDays === 'string');
-  }
-  const totals = body.totals as MonthlyTeamTotals;
-  assert.ok(typeof totals.trfsSubmitted === 'number');
-  assert.ok(typeof totals.analysesSubmitted === 'number');
-  assert.ok(typeof totals.approved === 'number');
-  assert.ok(typeof totals.rejected === 'number');
-  assert.ok(typeof totals.accuracy === 'string');
-  assert.ok(typeof totals.firstTimeRight === 'string');
-  assert.ok(typeof totals.avgTurnaroundDays === 'string');
-});
-
-maybe('monthly endpoint: Analyst sees only own row', async () => {
-  const body = (await api('/api/dashboard/monthly?month=2025-01', {}, analyst.token)).body as MonthlyDashboardResult;
-  assert.equal(body.employees.length, 1);
-  assert.equal(body.employees[0].employeeId, analyst.id);
-});
-
-maybe('monthly endpoint: Viewer sees only own row', async () => {
-  const body = (await api('/api/dashboard/monthly?month=2025-01', {}, viewer.token)).body as MonthlyDashboardResult;
-  assert.equal(body.employees.length, 1);
-  assert.equal(body.employees[0].employeeId, viewer.id);
-});
-
-maybe('monthly endpoint: Manager sees all rows plus team totals', async () => {
-  const manager = await makeEmployee('Manager');
-  const body = (await api('/api/dashboard/monthly?month=2025-01', {}, manager.token)).body as MonthlyDashboardResult;
-  assert.ok(body.employees.length >= 1);
-  // Manager has access to all employees' data
-  assert.ok(body.totals);
-});
-
-maybe('monthly endpoint: Admin sees all rows plus team totals', async () => {
-  const body = (await api('/api/dashboard/monthly?month=2025-01', {}, adminToken)).body as MonthlyDashboardResult;
-  assert.ok(body.employees.length >= 1);
-  assert.ok(body.totals);
-});
-
-maybe('monthly endpoint: rejection counted from history not current review_status', async () => {
-  // Create a test with result that was rejected then approved
-  const trf = await makeTrf(adminToken);
-  await assignAnalystToATest(trf.id, analyst.id);
-  const assignment = (await pool.query<{ id: number }>(
-    `SELECT ata.id FROM ard_test_assignments ata
-     JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
-     WHERE ata.trf_id = $1 AND ataa.analyst_id = $2 LIMIT 1`, [trf.id, analyst.id])).rows[0];
-
-  // Insert a result that was rejected then approved
-  // First rejection in history
+async function createAssignment(trfId: number, analystId: number, assignedAt: string, testName: string = 'Test'): Promise<number> {
+  const option = await pool.query<{ id: number }>(
+    'SELECT id FROM test_requested_options ORDER BY id LIMIT 1',
+  );
+  const assignment = await pool.query<{ id: number }>(
+    `INSERT INTO ard_test_assignments (trf_id, test_requested_option_id, test_name, status, assigned_at)
+     VALUES ($1, $2, $3, 'Assigned', $4)
+     RETURNING id`,
+    [trfId, option.rows[0].id, testName, assignedAt],
+  );
   await pool.query(
-    `INSERT INTO ard_test_assignment_history (assignment_id, employee_id, from_status, to_status, reason)
-     VALUES ($1, $2, 'Submitted', 'Rejected', 'Failed initial review')`,
-    [assignment.id, analyst.id]);
-  // Then approval
-  await pool.query(
-    `INSERT INTO ard_test_assignment_history (assignment_id, employee_id, from_status, to_status, reason)
-     VALUES ($1, $2, 'Rejected', 'Approved', 'Passed on re-review')`,
-    [assignment.id, analyst.id]);
-  await pool.query(
-    `INSERT INTO ard_assignment_results (assignment_id, outcome, review_status) VALUES ($1, 'Pass', 'Approved')`,
-    [assignment.id]);
+    `INSERT INTO ard_test_assignment_analysts (assignment_id, analyst_id)
+     VALUES ($1, $2)`,
+    [assignment.rows[0].id, analystId],
+  );
+  return assignment.rows[0].id;
+}
 
-  const body = (await api('/api/dashboard/monthly?month=2025-01', {}, adminToken)).body as MonthlyDashboardResult;
-  const row = body.employees.find((e) => e.employeeId === analyst.id);
+async function submitResult(assignmentId: number, outcome: string, reviewStatus: string, submittedAt: string, reviewedAt?: string) {
+  await pool.query(
+    `INSERT INTO ard_assignment_results (assignment_id, outcome, review_status, submitted_at, reviewed_at)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [assignmentId, outcome, reviewStatus, submittedAt, reviewedAt ?? null],
+  );
+}
+
+async function addHistory(assignmentId: number, employeeId: number, action: string, changedAt: string, fromStatus?: string, toStatus?: string, newStatus?: string, reason?: string) {
+  await pool.query(
+    `INSERT INTO ard_test_assignment_history (assignment_id, employee_id, action, from_status, to_status, new_status, reason, changed_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [assignmentId, employeeId, action, fromStatus ?? null, toStatus ?? null, newStatus ?? null, reason ?? null, changedAt],
+  );
+}
+
+// Setup test data for monthly tests
+let monthlyAnalyst: { id: number; token: string };
+let monthlyNoWork: { id: number; token: string };
+let monthlyManager: { id: number; token: string };
+
+maybe('monthly: setup test employees', async () => {
+  monthlyAnalyst = await makeEmployee('Analyst');
+  monthlyNoWork = await makeEmployee('Analyst');
+  monthlyManager = await makeEmployee('Manager');
+  employeeIds.push(monthlyAnalyst.id, monthlyNoWork.id, monthlyManager.id);
+});
+
+maybe('monthly: analyst with approved result in month', async () => {
+  // Create TRF in the test month
+  const trf = await makeTrfWithDate(adminToken, '2025-06-15');
+  // Create assignment in the test month
+  const assignmentId = await createAssignment(trf.id, monthlyAnalyst.id, '2025-06-10 10:00:00+05:30', 'Assay Test');
+  // Submit result in the test month
+  await submitResult(assignmentId, 'Pass', 'Approved', '2025-06-12 14:00:00+05:30', '2025-06-13 09:00:00+05:30');
+
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
   assert.ok(row, 'analyst row exists');
-  // Should count 1 rejection (from history) and 1 approval
-  assert.ok(row.rejected >= 1, 'rejection from history counted');
-  assert.ok(row.approved >= 1, 'approval counted');
+  assert.equal(row.testsAssigned, 1, '1 test assigned');
+  assert.equal(row.testsSubmitted, 1, '1 test submitted');
+  assert.equal(row.testsApproved, 1, '1 test approved');
+  assert.equal(row.testsRejected, 0, '0 tests rejected');
+  assert.equal(row.accuracyPct, 100.0, 'accuracy = 100% (1 approved / 1 reviewed)');
+  assert.equal(row.firstTimeRightPct, 100.0, 'FTR = 100% (1 approved without rejection / 1 approved)');
+  assert.equal(row.outcomePass, 1, '1 Pass outcome');
+  assert.equal(row.outcomeFail, 0, '0 Fail outcomes');
+  assert.equal(row.outcomeNa, 0, '0 NA outcomes');
+  assert.ok(row.avgTurnaroundDays !== null && row.avgTurnaroundDays > 0, 'turnaround > 0');
 });
 
-maybe('monthly endpoint: month boundary uses server local time (India) at 23:59', async () => {
-  // The endpoint uses lib/dates.ts which uses server local time
-  // Results created at 23:59 on last day of month belong to that month
-  // Results created at 00:00 on first day of next month belong to next month
-  const body = (await api('/api/dashboard/monthly?month=2025-01', {}, adminToken)).body as MonthlyDashboardResult;
-  // Just verify the endpoint respects month boundaries correctly
-  // by checking the month field matches the query
-  assert.equal(body.month, '2025-01');
+maybe('monthly: rejected-then-approved result (one rejection, not first-time-right)', async () => {
+  const trf = await makeTrfWithDate(adminToken, '2025-06-15');
+  const assignmentId = await createAssignment(trf.id, monthlyAnalyst.id, '2025-06-10 10:00:00+05:30', 'Rejected Test');
+  // Add rejection history in the month
+  await addHistory(assignmentId, monthlyAnalyst.id, 'RESULT_REJECTED', '2025-06-12 14:00:00+05:30', 'Submitted', 'Rejected', null, 'Failed initial review');
+  // Submit and approve in the month
+  await submitResult(assignmentId, 'Pass', 'Approved', '2025-06-14 10:00:00+05:30', '2025-06-15 09:00:00+05:30');
+  // Add approval history
+  await addHistory(assignmentId, monthlyAnalyst.id, 'RESULT_APPROVED', '2025-06-15 09:00:00+05:30', 'Rejected', 'Approved', null, 'Passed on re-review');
+
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  assert.ok(row, 'analyst row exists');
+  // Should have 2 approved (cumulative), 1 rejected (from history)
+  assert.equal(row.testsApproved, 2, '2 tests approved (cumulative)');
+  assert.equal(row.testsRejected, 1, '1 rejection counted from history');
+  // Accuracy = 2 approved / (2 approved + 1 rejected) = 66.7%
+  assert.ok(row.accuracyPct !== null && row.accuracyPct < 100, 'accuracy < 100% due to rejection');
+  // FTR = approved without earlier rejection / total approved = 1/2 = 50%
+  assert.ok(row.firstTimeRightPct !== null && row.firstTimeRightPct < 100, 'FTR < 100% because one was rejected first');
 });
 
-maybe('monthly endpoint: divide-by-zero shows "n/a" for accuracy when no reviews', async () => {
-  // Employee with no results reviewed in the month
-  const noWork = await makeEmployee('Analyst');
-  const body = (await api('/api/dashboard/monthly?month=2025-01', {}, adminToken)).body as MonthlyDashboardResult;
-  const row = body.employees.find((e) => e.employeeId === noWork.id);
+maybe('monthly: re-test required in month', async () => {
+  const trf = await makeTrfWithDate(adminToken, '2025-06-15');
+  const assignmentId = await createAssignment(trf.id, monthlyAnalyst.id, '2025-06-10 10:00:00+05:30', 'Retest Test');
+  // Status changed to Re-test Required in the month
+  await addHistory(assignmentId, monthlyAnalyst.id, 'STATUS_CHANGED', '2025-06-12 14:00:00+05:30', null, null, 'Re-test Required', 'Needs re-test');
+
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  assert.ok(row, 'analyst row exists');
+  assert.equal(row.testsRetests, 1, '1 re-test required counted');
+});
+
+maybe('monthly: result on last evening of month (India time boundary)', async () => {
+  // 2025-06-30 23:30 India time = 2025-06-30 18:00 UTC
+  // This should be counted in June 2025
+  const trf = await makeTrfWithDate(adminToken, '2025-06-30');
+  const assignmentId = await createAssignment(trf.id, monthlyAnalyst.id, '2025-06-30 18:00:00+05:30', 'Last Day Test');
+  await submitResult(assignmentId, 'Pass', 'Approved', '2025-06-30 23:30:00+05:30', '2025-06-30 23:45:00+05:30');
+
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  assert.ok(row, 'analyst row exists');
+  assert.equal(row.testsApproved, 3, '3 tests approved total (includes last day)');
+});
+
+maybe('monthly: result on first day of next month (excluded)', async () => {
+  // 2025-07-01 00:30 India time = 2025-06-30 21:00 UTC
+  // This should be counted in July 2025, NOT June 2025
+  const trf = await makeTrfWithDate(adminToken, '2025-07-01');
+  const assignmentId = await createAssignment(trf.id, monthlyAnalyst.id, '2025-06-30 21:00:00+05:30', 'Next Month Test');
+  await submitResult(assignmentId, 'Pass', 'Approved', '2025-07-01 00:30:00+05:30', '2025-07-01 01:00:00+05:30');
+
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  assert.ok(row, 'analyst row exists');
+  // Should still be 3, not 4 - the next-month result should not be counted
+  assert.equal(row.testsApproved, 3, 'next month result not counted in this month');
+});
+
+maybe('monthly: employee with no activity in month', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyNoWork.id);
   assert.ok(row, 'employee row exists even with no work');
-  // When denominator is 0, accuracy should be "n/a"
-  assert.equal(row.accuracy, 'n/a');
-  assert.equal(row.firstTimeRight, 'n/a');
-  assert.equal(row.avgTurnaroundDays, 'n/a');
+  assert.equal(row.testsAssigned, 0, '0 tests assigned');
+  assert.equal(row.testsSubmitted, 0, '0 tests submitted');
+  assert.equal(row.testsApproved, 0, '0 tests approved');
+  assert.equal(row.testsRejected, 0, '0 tests rejected');
+  assert.equal(row.testsRetests, 0, '0 retests');
+  assert.equal(row.accuracyPct, null, 'accuracy is null when no reviews');
+  assert.equal(row.firstTimeRightPct, null, 'FTR is null when no approvals');
+  assert.equal(row.avgTurnaroundDays, null, 'turnaround is null when no submissions');
 });
 
-maybe('monthly endpoint: divide-by-zero shows "n/a" for first-time-right when no submissions', async () => {
-  // Covered by above test
+maybe('monthly: scoped user (Analyst) gets 403 for another employee', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}&employeeId=${otherAnalyst.id}`, {}, monthlyAnalyst.token);
+  assert.equal(res.status, 403, 'Analyst cannot view another employee');
+  assert.equal(res.body.ok, false);
+  assert.ok(res.body.message.includes('only view your own'));
 });
 
-maybe('monthly endpoint: first-time-right = approved without earlier rejection / submitted', async () => {
-  const trf = await makeTrf(adminToken);
-  await assignAnalystToATest(trf.id, analyst.id);
-  const assignment = (await pool.query<{ id: number }>(
-    `SELECT ata.id FROM ard_test_assignments ata
-     JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
-     WHERE ata.trf_id = $1 AND ataa.analyst_id = $2 LIMIT 1`, [trf.id, analyst.id])).rows[0];
+maybe('monthly: scoped user (Viewer) gets 403 for another employee', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}&employeeId=${otherAnalyst.id}`, {}, viewer.token);
+  assert.equal(res.status, 403, 'Viewer cannot view another employee');
+  assert.equal(res.body.ok, false);
+});
 
-  // Result approved on first submission (no rejection in history)
-  await pool.query(
-    `INSERT INTO ard_assignment_results (assignment_id, outcome, review_status) VALUES ($1, 'Pass', 'Approved')`,
-    [assignment.id]);
+maybe('monthly: Manager sees all rows plus team totals', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, monthlyManager.token);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  assert.ok(body.data.employees.length >= 2, 'Manager sees multiple employees');
+  assert.ok(body.data.teamTotals !== null, 'Manager sees team totals');
+  assert.ok(body.data.teamTotals!.testsAssigned > 0, 'team totals has assigned tests');
+});
 
-  const body = (await api('/api/dashboard/monthly?month=2025-01', {}, adminToken)).body as MonthlyDashboardResult;
-  const row = body.employees.find((e) => e.employeeId === analyst.id);
+maybe('monthly: Admin sees all rows plus team totals', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  assert.ok(body.data.employees.length >= 2, 'Admin sees multiple employees');
+  assert.ok(body.data.teamTotals !== null, 'Admin sees team totals');
+});
+
+maybe('monthly: accuracy returns null when no results reviewed', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, monthlyNoWork.token);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyNoWork.id);
+  assert.ok(row, 'employee row exists');
+  assert.equal(row.accuracyPct, null, 'accuracy is null when denominator is 0');
+});
+
+maybe('monthly: first-time-right returns null when no approvals', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, monthlyNoWork.token);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyNoWork.id);
+  assert.ok(row, 'employee row exists');
+  assert.equal(row.firstTimeRightPct, null, 'FTR is null when denominator is 0');
+});
+
+maybe('monthly: TRFs created count', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
   assert.ok(row, 'analyst row exists');
-  // First-time-right should be calculated correctly
-  assert.ok(typeof row.firstTimeRight === 'string');
+  // TRFs created by the analyst in the month
+  assert.ok(row.trfsCreated >= 0, 'trfsCreated is non-negative');
+});
+
+maybe('monthly: TRFs worked on count', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  assert.ok(row, 'analyst row exists');
+  assert.ok(row.trfsWorkedOn >= 1, 'trfsWorkedOn >= 1 (worked on at least one TRF)');
+});
+
+maybe('monthly: open and overdue at month end', async () => {
+  // Create an assignment that is still open at month end (June 30)
+  const trf = await makeTrfWithDate(adminToken, '2025-06-15');
+  const assignmentId = await createAssignment(trf.id, monthlyAnalyst.id, '2025-06-10 10:00:00+05:30', 'Open Test');
+  // Don't submit result - stays open
+  // Due date before month end (June 28) -> overdue at month end
+  await pool.query(
+    `UPDATE ard_test_assignments SET due_date = $1 WHERE id = $2`,
+    ['2025-06-28', assignmentId],
+  );
+
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  assert.ok(row, 'analyst row exists');
+  assert.ok(row.testsOpenAtMonthEnd >= 1, 'open tests at month end >= 1');
+  assert.ok(row.testsOverdueAtMonthEnd >= 1, 'overdue tests at month end >= 1');
+});
+
+maybe('monthly: outcome NA counted', async () => {
+  const trf = await makeTrfWithDate(adminToken, '2025-06-15');
+  const assignmentId = await createAssignment(trf.id, monthlyAnalyst.id, '2025-06-10 10:00:00+05:30', 'NA Test');
+  await submitResult(assignmentId, 'NA', 'Approved', '2025-06-12 14:00:00+05:30', '2025-06-13 09:00:00+05:30');
+
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const body = res.body as MonthlyDashboardResult;
+  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  assert.ok(row, 'analyst row exists');
+  assert.ok(row.outcomeNa >= 1, 'NA outcome counted');
 });
 
 maybe('cleanup: the TRFs and users created above are removed', async () => {

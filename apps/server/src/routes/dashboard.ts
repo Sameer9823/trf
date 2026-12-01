@@ -226,13 +226,16 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
       return res.status(400).json({ ok: false, message: 'Cannot view future months.' });
     }
 
-    // Month boundaries in server local time (India): first day 00:00 to last day 23:59
-    const monthStart = `${year}-${String(month).padStart(2, '0')}-01`;
-    const lastDay = new Date(year, month, 0).getDate(); // day of last day of month
-    const monthEnd = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')} 23:59:59`;
+    // Month boundaries in India time (half-open interval: [start, next_month_start))
+    // Using AT TIME ZONE 'Asia/Kolkata' to ensure correct month edges regardless of server zone
+    const monthStartIndia = `${year}-${String(month).padStart(2, '0')}-01`;
+    const nextMonthStartIndia = month === 12
+      ? `${year + 1}-01-01`
+      : `${year}-${String(month + 1).padStart(2, '0')}-01`;
 
     // Has the month ended? (server local date > month last day)
     const todayStr = todayLocal();
+    const lastDay = new Date(year, month, 0).getDate();
     const monthEnded = todayStr > `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 
     const canViewAll = roleHasPermission(employee.role, 'trf.viewAll');
@@ -254,201 +257,244 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
 
     const employees = employeesResult.rows;
 
-    // For each employee, compute all metrics in a single query using CTEs
-    const employeeRows: MonthlyEmployeeRow[] = [];
+    // Single comprehensive query: compute all metrics per analyst in one pass
+    // Uses half-open month ranges in India time: [month_start, next_month_start)
+    // Returns one row per employee even when they have no activity (LEFT JOIN on employees)
+    const monthParams = [
+      monthStartIndia,      // $1 month start (India date)
+      nextMonthStartIndia,  // $2 next month start (India date)
+      ...empParams,         // $3... employee filter (if scoped)
+    ];
+    const monthScopeSql = targetEmployeeId ? `AND e.id = $3` : '';
 
-    for (const emp of employees) {
-      const eid = emp.id;
-
-      // Single comprehensive query per employee
-      const result = await pool.query<{
-        trfs_created: string;
-        trfs_worked_on: string;
-        trfs_completed: string;
-        tests_assigned: string;
-        tests_submitted: string;
-        tests_approved: string;
-        tests_rejected: string;
-        tests_retests: string;
-        tests_open_at_month_end: string;
-        tests_overdue_at_month_end: string;
-        accuracy_pct: string | null;
-        first_time_right_pct: string | null;
-        outcome_pass: string;
-        outcome_fail: string;
-        outcome_not_specified: string;
-        outcome_na: string;
-        avg_turnaround_days: string | null;
-      }>(`
-        WITH
-        -- TRFs created by employee in the month
-        trfs_created_cte AS (
-          SELECT count(*)::int AS cnt
-          FROM trfs t
-          WHERE t.created_by = $1
-            AND t.deleted_at IS NULL
-            AND t.trf_date >= $2::date
-            AND t.trf_date <= $3::date
-        ),
-        -- TRFs where employee ran at least one test in the month (assignment created in month)
-        trfs_worked_cte AS (
-          SELECT count(DISTINCT ata.trf_id)::int AS cnt
-          FROM ard_test_assignments ata
-          JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
-          WHERE ataa.analyst_id = $1
-            AND ata.assigned_at >= $2::timestamptz
-            AND ata.assigned_at <= $3::timestamptz
-            AND ata.status <> 'Cancelled'
-        ),
-        -- TRFs completed (locked/finalized) in the month that employee worked on
-        trfs_completed_cte AS (
-          SELECT count(DISTINCT ata.trf_id)::int AS cnt
-          FROM ard_test_assignments ata
-          JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
-          JOIN trfs t ON t.id = ata.trf_id
-          WHERE ataa.analyst_id = $1
-            AND t.workflow_status = 'Completed'
-            AND t.locked_at >= $2::timestamptz
-            AND t.locked_at <= $3::timestamptz
-            AND t.deleted_at IS NULL
-            AND ata.status <> 'Cancelled'
-        ),
-        -- Test assignments for this employee in the month
-        assignments_cte AS (
-          SELECT ata.id AS assignment_id, ata.assigned_at, ata.due_date, ata.status,
-                 r.review_status, r.outcome, r.submitted_at, r.reviewed_at
-          FROM ard_test_assignments ata
-          JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
-          LEFT JOIN ard_assignment_results r ON r.assignment_id = ata.id
-          WHERE ataa.analyst_id = $1
-            AND ata.assigned_at >= $2::timestamptz
-            AND ata.assigned_at <= $3::timestamptz
-            AND ata.status <> 'Cancelled'
-        ),
-        -- Rejection events from history in the month
-        rejections_cte AS (
+    const result = await pool.query<{
+      employee_id: number;
+      employee_name: string;
+      trfs_created: string;
+      trfs_worked_on: string;
+      trfs_completed: string;
+      tests_assigned: string;
+      tests_submitted: string;
+      tests_approved: string;
+      tests_rejected: string;
+      tests_retests: string;
+      tests_open_at_month_end: string;
+      tests_overdue_at_month_end: string;
+      accuracy_pct: string | null;
+      first_time_right_pct: string | null;
+      outcome_pass: string;
+      outcome_fail: string;
+      outcome_na: string;
+      avg_turnaround_days: string | null;
+    }>(`
+      WITH
+      -- Base: active employees in scope
+      base_employees AS (
+        SELECT id AS employee_id, full_name AS employee_name
+        FROM employees
+        WHERE is_active = TRUE
+        ${monthScopeSql}
+      ),
+      -- TRFs created by employee in the month (trf_date is DATE, cast to India TZ for month boundary)
+      trfs_created_cte AS (
+        SELECT t.created_by AS analyst_id, count(*)::int AS cnt
+        FROM trfs t
+        WHERE t.deleted_at IS NULL
+          AND (t.trf_date AT TIME ZONE 'Asia/Kolkata') >= $1::date
+          AND (t.trf_date AT TIME ZONE 'Asia/Kolkata') < $2::date
+        GROUP BY t.created_by
+      ),
+      -- TRFs where employee ran at least one test in the month (assignment created in month)
+      trfs_worked_cte AS (
+        SELECT ataa.analyst_id, count(DISTINCT ata.trf_id)::int AS cnt
+        FROM ard_test_assignments ata
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE ata.assigned_at >= $1::timestamptz
+          AND ata.assigned_at < $2::timestamptz
+          AND ata.status <> 'Cancelled'
+        GROUP BY ataa.analyst_id
+      ),
+      -- TRFs completed (locked/finalized) in the month that employee worked on
+      trfs_completed_cte AS (
+        SELECT ataa.analyst_id, count(DISTINCT ata.trf_id)::int AS cnt
+        FROM ard_test_assignments ata
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        JOIN trfs t ON t.id = ata.trf_id
+        WHERE t.workflow_status = 'Completed'
+          AND t.deleted_at IS NULL
+          AND ata.status <> 'Cancelled'
+          AND t.locked_at >= $1::timestamptz
+          AND t.locked_at < $2::timestamptz
+        GROUP BY ataa.analyst_id
+      ),
+      -- Test assignments for employees in the month (assigned_at in month)
+      assignments_cte AS (
+        SELECT ataa.analyst_id,
+               count(*)::int AS assigned_cnt,
+               count(*) FILTER (WHERE r.submitted_at IS NOT NULL)::int AS submitted_cnt,
+               count(*) FILTER (WHERE r.review_status = 'Approved'
+                                    AND r.reviewed_at >= $1::timestamptz
+                                    AND r.reviewed_at < $2::timestamptz)::int AS approved_cnt,
+               count(*) FILTER (WHERE r.review_status = 'Approved' AND r.outcome = 'Pass')::int AS outcome_pass,
+               count(*) FILTER (WHERE r.review_status = 'Approved' AND r.outcome = 'Fail')::int AS outcome_fail,
+               count(*) FILTER (WHERE r.review_status = 'Approved' AND r.outcome = 'NA')::int AS outcome_na,
+               avg(EXTRACT(EPOCH FROM (r.submitted_at - ata.assigned_at)) / 86400)::numeric(10,2) AS avg_turnaround
+        FROM ard_test_assignments ata
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        LEFT JOIN ard_assignment_results r ON r.assignment_id = ata.id
+        WHERE ata.assigned_at >= $1::timestamptz
+          AND ata.assigned_at < $2::timestamptz
+          AND ata.status <> 'Cancelled'
+        GROUP BY ataa.analyst_id
+      ),
+      -- Rejection events from history in the month (RESULT_REJECTED action)
+      rejections_cte AS (
+        SELECT ataa.analyst_id, count(DISTINCT ath.assignment_id)::int AS cnt
+        FROM ard_test_assignment_history ath
+        JOIN ard_test_assignments ata ON ata.id = ath.assignment_id
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE ath.action = 'RESULT_REJECTED'
+          AND ath.changed_at >= $1::timestamptz
+          AND ath.changed_at < $2::timestamptz
+        GROUP BY ataa.analyst_id
+      ),
+      -- Retest events (STATUS_CHANGED to Re-test Required) in the month
+      retests_cte AS (
+        SELECT ataa.analyst_id, count(DISTINCT ath.assignment_id)::int AS cnt
+        FROM ard_test_assignment_history ath
+        JOIN ard_test_assignments ata ON ata.id = ath.assignment_id
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE ath.action = 'STATUS_CHANGED'
+          AND ath.new_status = 'Re-test Required'
+          AND ath.changed_at >= $1::timestamptz
+          AND ath.changed_at < $2::timestamptz
+        GROUP BY ataa.analyst_id
+      ),
+      -- First-time-right numerator: approved results in month with no earlier rejection before approval
+      ftr_numerator_cte AS (
+        SELECT ataa.analyst_id, count(*)::int AS cnt
+        FROM ard_assignment_results r
+        JOIN ard_test_assignments ata ON ata.id = r.assignment_id
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE r.review_status = 'Approved'
+          AND r.reviewed_at >= $1::timestamptz
+          AND r.reviewed_at < $2::timestamptz
+          AND NOT EXISTS (
+            SELECT 1 FROM ard_test_assignment_history ath
+            WHERE ath.assignment_id = r.assignment_id
+              AND ath.action = 'RESULT_REJECTED'
+              AND ath.changed_at < r.reviewed_at
+          )
+        GROUP BY ataa.analyst_id
+      ),
+      -- First-time-right denominator: total approved results in the month
+      ftr_denominator_cte AS (
+        SELECT ataa.analyst_id, count(*)::int AS cnt
+        FROM ard_assignment_results r
+        JOIN ard_test_assignments ata ON ata.id = r.assignment_id
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE r.review_status = 'Approved'
+          AND r.reviewed_at >= $1::timestamptz
+          AND r.reviewed_at < $2::timestamptz
+        GROUP BY ataa.analyst_id
+      ),
+      -- Accuracy denominator: total reviewed (approved + rejected) in the month
+      accuracy_denominator_cte AS (
+        SELECT ataa.analyst_id,
+               count(*) FILTER (WHERE r.review_status = 'Approved'
+                                    AND r.reviewed_at >= $1::timestamptz
+                                    AND r.reviewed_at < $2::timestamptz)::int AS approved_cnt,
+               count(DISTINCT rej.assignment_id)::int AS rejected_cnt
+        FROM ard_test_assignments ata
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        LEFT JOIN ard_assignment_results r ON r.assignment_id = ata.id
+        LEFT JOIN (
           SELECT DISTINCT ath.assignment_id
           FROM ard_test_assignment_history ath
-          JOIN ard_test_assignments ata ON ata.id = ath.assignment_id
-          JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
-          WHERE ataa.analyst_id = $1
-            AND ath.action = 'RESULT_REJECTED'
-            AND ath.changed_at >= $2::timestamptz
-            AND ath.changed_at <= $3::timestamptz
-        ),
-        -- Retest events (status changed to Re-test Required) in the month
-        retests_cte AS (
-          SELECT DISTINCT ath.assignment_id
-          FROM ard_test_assignment_history ath
-          JOIN ard_test_assignments ata ON ata.id = ath.assignment_id
-          JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
-          WHERE ataa.analyst_id = $1
-            AND ath.action = 'STATUS_CHANGED'
-            AND ath.new_status = 'Re-test Required'
-            AND ath.changed_at >= $2::timestamptz
-            AND ath.changed_at <= $3::timestamptz
-        ),
-        -- First-time-right: approved results that never had a rejection before approval
-        ftr_cte AS (
-          SELECT count(*)::int AS cnt
-          FROM (
-            SELECT r.assignment_id
-            FROM ard_assignment_results r
-            JOIN ard_test_assignments ata ON ata.id = r.assignment_id
-            JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
-            WHERE ataa.analyst_id = $1
-              AND r.review_status = 'Approved'
-              AND r.reviewed_at >= $2::timestamptz
-              AND r.reviewed_at <= $3::timestamptz
-              AND NOT EXISTS (
-                SELECT 1 FROM ard_test_assignment_history ath
-                WHERE ath.assignment_id = r.assignment_id
-                  AND ath.action = 'RESULT_REJECTED'
-                  AND ath.changed_at < r.reviewed_at
-              )
-          ) x
-        ),
-        -- Turnaround: assignment to submission for results submitted in the month
-        turnaround_cte AS (
-          SELECT avg(EXTRACT(EPOCH FROM (r.submitted_at - ata.assigned_at)) / 86400)::numeric(10,2) AS avg_days
-          FROM ard_assignment_results r
-          JOIN ard_test_assignments ata ON ata.id = r.assignment_id
-          JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
-          WHERE ataa.analyst_id = $1
-            AND r.submitted_at IS NOT NULL
-            AND r.submitted_at >= $2::timestamptz
-            AND r.submitted_at <= $3::timestamptz
-        ),
-        -- Open/overdue at month end: assignments where employee is analyst, assigned before/at month end, not completed/cancelled
-        open_at_end_cte AS (
-          SELECT
-            count(*)::int AS open_cnt,
-            count(*) FILTER (WHERE ata.due_date IS NOT NULL AND ata.due_date < $4::date AND ata.status NOT IN ('Completed', 'Cancelled'))::int AS overdue_cnt
-          FROM ard_test_assignments ata
-          JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
-          WHERE ataa.analyst_id = $1
-            AND ata.assigned_at <= $4::timestamptz
-            AND ata.status NOT IN ('Completed', 'Cancelled')
-        )
-        SELECT
-          tc.cnt::text AS trfs_created,
-          tw.cnt::text AS trfs_worked_on,
-          tcomp.cnt::text AS trfs_completed,
-          count(a.assignment_id)::text AS tests_assigned,
-          count(a.assignment_id) FILTER (WHERE a.submitted_at IS NOT NULL)::text AS tests_submitted,
-          count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $2::timestamptz AND a.reviewed_at <= $3::timestamptz)::text AS tests_approved,
-          count(DISTINCT rej.assignment_id)::text AS tests_rejected,
-          rt.cnt::text AS tests_retests,
-          o.open_cnt::text AS tests_open_at_month_end,
-          o.overdue_cnt::text AS tests_overdue_at_month_end,
-          CASE
-            WHEN (count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $2::timestamptz AND a.reviewed_at <= $3::timestamptz) +
-                  count(DISTINCT rej.assignment_id)) = 0 THEN NULL
-            ELSE round(100.0 * count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $2::timestamptz AND a.reviewed_at <= $3::timestamptz) /
-                 (count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $2::timestamptz AND a.reviewed_at <= $3::timestamptz) +
-                  count(DISTINCT rej.assignment_id)), 1)
-          END::text AS accuracy_pct,
-          ftr.cnt::text AS first_time_right_pct,
-          count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Pass')::text AS outcome_pass,
-          count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Fail')::text AS outcome_fail,
-          count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Not Specified')::text AS outcome_not_specified,
-          count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'NA')::text AS outcome_na,
-          t.avg_days::text AS avg_turnaround_days
-        FROM assignments_cte a
-        CROSS JOIN trfs_created_cte tc
-        CROSS JOIN trfs_worked_cte tw
-        CROSS JOIN trfs_completed_cte tcomp
-        CROSS JOIN rejections_cte rej
-        CROSS JOIN retests_cte rt
-        CROSS JOIN ftr_cte ftr
-        CROSS JOIN turnaround_cte t
-        CROSS JOIN open_at_end_cte o
-      `, [eid, monthStart, monthEnd, monthEnd]);
+          WHERE ath.action = 'RESULT_REJECTED'
+            AND ath.changed_at >= $1::timestamptz
+            AND ath.changed_at < $2::timestamptz
+        ) rej ON rej.assignment_id = ata.id
+        WHERE ata.assigned_at >= $1::timestamptz
+          AND ata.assigned_at < $2::timestamptz
+          AND ata.status <> 'Cancelled'
+        GROUP BY ataa.analyst_id
+      ),
+      -- Open/overdue at month end: assignments where employee is analyst, assigned before/at month end, not completed/cancelled
+      open_at_end_cte AS (
+        SELECT ataa.analyst_id,
+               count(*)::int AS open_cnt,
+               count(*) FILTER (WHERE ata.due_date IS NOT NULL
+                                    AND (ata.due_date AT TIME ZONE 'Asia/Kolkata') < $2::date
+                                    AND ata.status NOT IN ('Completed', 'Cancelled'))::int AS overdue_cnt
+        FROM ard_test_assignments ata
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE ata.assigned_at < $2::timestamptz
+          AND ata.status NOT IN ('Completed', 'Cancelled')
+        GROUP BY ataa.analyst_id
+      )
+      SELECT
+        e.employee_id,
+        e.employee_name,
+        COALESCE(tc.cnt, 0)::text AS trfs_created,
+        COALESCE(tw.cnt, 0)::text AS trfs_worked_on,
+        COALESCE(tcomp.cnt, 0)::text AS trfs_completed,
+        COALESCE(a.assigned_cnt, 0)::text AS tests_assigned,
+        COALESCE(a.submitted_cnt, 0)::text AS tests_submitted,
+        COALESCE(a.approved_cnt, 0)::text AS tests_approved,
+        COALESCE(rj.cnt, 0)::text AS tests_rejected,
+        COALESCE(rt.cnt, 0)::text AS tests_retests,
+        COALESCE(o.open_cnt, 0)::text AS tests_open_at_month_end,
+        COALESCE(o.overdue_cnt, 0)::text AS tests_overdue_at_month_end,
+        -- Accuracy: approved / (approved + rejected) for results reviewed in the month
+        CASE
+          WHEN ad.approved_cnt + ad.rejected_cnt = 0 THEN NULL
+          ELSE round(100.0 * ad.approved_cnt / (ad.approved_cnt + ad.rejected_cnt), 1)
+        END::text AS accuracy_pct,
+        -- First-time-right: approved without earlier rejection / total approved in the month
+        CASE
+          WHEN fd.cnt = 0 THEN NULL
+          ELSE round(100.0 * COALESCE(fn.cnt, 0) / fd.cnt, 1)
+        END::text AS first_time_right_pct,
+        COALESCE(a.outcome_pass, 0)::text AS outcome_pass,
+        COALESCE(a.outcome_fail, 0)::text AS outcome_fail,
+        COALESCE(a.outcome_na, 0)::text AS outcome_na,
+        a.avg_turnaround::text AS avg_turnaround_days
+      FROM base_employees e
+      LEFT JOIN trfs_created_cte tc ON tc.analyst_id = e.employee_id
+      LEFT JOIN trfs_worked_cte tw ON tw.analyst_id = e.employee_id
+      LEFT JOIN trfs_completed_cte tcomp ON tcomp.analyst_id = e.employee_id
+      LEFT JOIN assignments_cte a ON a.analyst_id = e.employee_id
+      LEFT JOIN rejections_cte rj ON rj.analyst_id = e.employee_id
+      LEFT JOIN retests_cte rt ON rt.analyst_id = e.employee_id
+      LEFT JOIN ftr_numerator_cte fn ON fn.analyst_id = e.employee_id
+      LEFT JOIN ftr_denominator_cte fd ON fd.analyst_id = e.employee_id
+      LEFT JOIN accuracy_denominator_cte ad ON ad.analyst_id = e.employee_id
+      LEFT JOIN open_at_end_cte o ON o.analyst_id = e.employee_id
+      ORDER BY e.employee_name ASC
+    `, monthParams);
 
-      const row = result.rows[0];
-
-      employeeRows.push({
-        employeeId: eid,
-        employeeName: emp.full_name,
-        trfsCreated: Number(row.trfs_created),
-        trfsWorkedOn: Number(row.trfs_worked_on),
-        trfsCompleted: Number(row.trfs_completed),
-        testsAssigned: Number(row.tests_assigned),
-        testsSubmitted: Number(row.tests_submitted),
-        testsApproved: Number(row.tests_approved),
-        testsRejected: Number(row.tests_rejected),
-        testsRetests: Number(row.tests_retests),
-        testsOpenAtMonthEnd: Number(row.tests_open_at_month_end),
-        testsOverdueAtMonthEnd: Number(row.tests_overdue_at_month_end),
-        accuracyPct: row.accuracy_pct !== null ? Number(row.accuracy_pct) : null,
-        firstTimeRightPct: row.first_time_right_pct !== null ? Number(row.first_time_right_pct) : null,
-        outcomePass: Number(row.outcome_pass),
-        outcomeFail: Number(row.outcome_fail),
-        outcomeNotSpecified: Number(row.outcome_not_specified),
-        outcomeNa: Number(row.outcome_na),
-        avgTurnaroundDays: row.avg_turnaround_days !== null ? Number(row.avg_turnaround_days) : null,
-      });
-    }
+    const employeeRows: MonthlyEmployeeRow[] = result.rows.map((row) => ({
+      employeeId: row.employee_id,
+      employeeName: row.employee_name,
+      trfsCreated: Number(row.trfs_created),
+      trfsWorkedOn: Number(row.trfs_worked_on),
+      trfsCompleted: Number(row.trfs_completed),
+      testsAssigned: Number(row.tests_assigned),
+      testsSubmitted: Number(row.tests_submitted),
+      testsApproved: Number(row.tests_approved),
+      testsRejected: Number(row.tests_rejected),
+      testsRetests: Number(row.tests_retests),
+      testsOpenAtMonthEnd: Number(row.tests_open_at_month_end),
+      testsOverdueAtMonthEnd: Number(row.tests_overdue_at_month_end),
+      accuracyPct: row.accuracy_pct !== null ? Number(row.accuracy_pct) : null,
+      firstTimeRightPct: row.first_time_right_pct !== null ? Number(row.first_time_right_pct) : null,
+      outcomePass: Number(row.outcome_pass),
+      outcomeFail: Number(row.outcome_fail),
+      outcomeNotSpecified: 0, // ARD results don't have "Not Specified" - outcome is stored as Pass/Fail/NA
+      outcomeNa: Number(row.outcome_na),
+      avgTurnaroundDays: row.avg_turnaround_days !== null ? Number(row.avg_turnaround_days) : null,
+    }));
 
     // Compute team totals (only for canViewAll)
     let teamTotals: MonthlyTeamTotals | null = null;
@@ -458,29 +504,37 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
 
       const totalApproved = sum('testsApproved');
       const totalRejected = sum('testsRejected');
+      const totalApprovedForFTR = employeeRows.reduce((acc, r) => {
+        const approved = r.testsApproved;
+        const ftrPct = r.firstTimeRightPct;
+        const ftrCount = ftrPct !== null && approved > 0 ? Math.round(approved * ftrPct / 100) : 0;
+        return acc + ftrCount;
+      }, 0);
       const totalSubmitted = sum('testsSubmitted');
-      const totalFirstTimeRight = employeeRows.reduce((acc, r) => acc + (r.firstTimeRightPct !== null ? Math.round(r.firstTimeRightPct * r.testsSubmitted / 100) : 0), 0);
+
+      const rowsWithTurnaround = employeeRows.filter(r => r.avgTurnaroundDays !== null);
+      const avgTurnaround = rowsWithTurnaround.length > 0
+        ? rowsWithTurnaround.reduce((acc, r) => acc + (r.avgTurnaroundDays as number), 0) / rowsWithTurnaround.length
+        : null;
 
       teamTotals = {
         trfsCreated: sum('trfsCreated'),
         trfsWorkedOn: sum('trfsWorkedOn'),
         trfsCompleted: sum('trfsCompleted'),
         testsAssigned: sum('testsAssigned'),
-        testsSubmitted: sum('testsSubmitted'),
+        testsSubmitted: totalSubmitted,
         testsApproved: totalApproved,
         testsRejected: totalRejected,
         testsRetests: sum('testsRetests'),
         testsOpenAtMonthEnd: sum('testsOpenAtMonthEnd'),
         testsOverdueAtMonthEnd: sum('testsOverdueAtMonthEnd'),
         accuracyPct: totalApproved + totalRejected === 0 ? null : Math.round(1000 * totalApproved / (totalApproved + totalRejected)) / 10,
-        firstTimeRightPct: totalSubmitted === 0 ? null : Math.round(1000 * totalFirstTimeRight / totalSubmitted) / 10,
+        firstTimeRightPct: totalApproved === 0 ? null : Math.round(1000 * totalApprovedForFTR / totalApproved) / 10,
         outcomePass: sum('outcomePass'),
         outcomeFail: sum('outcomeFail'),
         outcomeNotSpecified: sum('outcomeNotSpecified'),
         outcomeNa: sum('outcomeNa'),
-        avgTurnaroundDays: employeeRows.some(r => r.avgTurnaroundDays !== null)
-          ? Math.round(100 * employeeRows.filter(r => r.avgTurnaroundDays !== null).reduce((acc, r) => acc + (r.avgTurnaroundDays as number), 0) / employeeRows.filter(r => r.avgTurnaroundDays !== null).length) / 100
-          : null,
+        avgTurnaroundDays: avgTurnaround !== null ? Math.round(avgTurnaround * 100) / 100 : null,
       };
     }
 
