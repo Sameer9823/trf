@@ -31,16 +31,18 @@
         "to": "default-config.json"
       }
     ],
-   "win": {
-  "signAndEditExecutable": false,
-  "target": [
-    {
-      "target": "nsis",
-      "arch": ["x64"]
-    }
-  ],
-  "artifactName": "TRF-Setup-${version}.${ext}"
-},
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "TRF-Setup-${version}.${ext}"
+    },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
@@ -52,7 +54,9 @@
   },
   "dependencies": {
     "@fontsource-variable/manrope": "^5.3.0",
+    "@tanstack/react-table": "^9.3.1",
     "@trf/shared": "*",
+    "lucide-react": "^1.85.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.27.0",
