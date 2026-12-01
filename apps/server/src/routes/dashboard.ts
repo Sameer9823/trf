@@ -207,7 +207,7 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
     // Validate query parameters
     const queryResult = monthQuerySchema.safeParse(req.query);
     if (!queryResult.success) {
-      return res.status(400).json({ ok: false, message: queryResult.error.issues[0].message });
+      return res.status(400).json({ error: { message: queryResult.error.issues[0].message } });
     }
 
     const { month: monthParam, employeeId: requestedEmployeeId } = queryResult.data;
@@ -223,7 +223,7 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
     const currentYear = now.getFullYear();
     const currentMonth = now.getMonth() + 1;
     if (year > currentYear || (year === currentYear && month > currentMonth)) {
-      return res.status(400).json({ ok: false, message: 'Cannot view future months.' });
+      return res.status(400).json({ error: { message: 'Cannot view future months.' } });
     }
 
     // Month boundaries in India time (half-open interval: [start, next_month_start))
@@ -243,7 +243,7 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
 
     // If a scoped user requests another employee, forbid
     if (!canViewAll && requestedEmployeeId && requestedEmployeeId !== employee.id) {
-      return res.status(403).json({ ok: false, message: 'You may only view your own monthly performance.' });
+      return res.status(403).json({ error: { message: 'You may only view your own monthly performance.' } });
     }
 
     // Build the employee filter clause
@@ -547,7 +547,7 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
       generatedAt: new Date().toISOString(),
     };
 
-    res.json({ ok: true, data: payload });
+    res.json(payload);
   } catch (err) {
     next(err);
   }

@@ -1,5 +1,6 @@
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout, visibleNav } from './components/Layout';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ServerStatusProvider } from './lib/server-status';
 import { AuthProvider, useAuth } from './lib/auth';
 import { ChangePassword } from './pages/ChangePassword';
@@ -170,7 +171,9 @@ export function App() {
       <AuthProvider>
         <HashRouter>
           <RequireAuth>
-            <Root />
+            <ErrorBoundary>
+              <Root />
+            </ErrorBoundary>
           </RequireAuth>
         </HashRouter>
       </AuthProvider>

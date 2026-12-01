@@ -21,7 +21,12 @@ export async function loadMonthlyDashboard(month: string, employeeId?: number): 
   if (!res.ok || !res.data) {
     return { ok: false, message: messageOf(res.data, MESSAGES.SERVER_UNAVAILABLE) };
   }
-  return { ok: true, data: res.data };
+  // Server now returns payload directly (not wrapped in { ok: true, data: ... })
+  const payload = res.data as unknown as MonthlyDashboardPayload;
+  if (!payload || !Array.isArray(payload.employees)) {
+    return { ok: false, message: 'Invalid monthly performance response from server.' };
+  }
+  return { ok: true, data: payload };
 }
 
 /** The list URL a card opens, using the same query shape the list endpoint reads. */

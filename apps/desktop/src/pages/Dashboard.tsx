@@ -16,6 +16,7 @@ import { cardLink, loadDashboard, loadMonthlyDashboard } from '../lib/dashboard'
 import { useAuth } from '../lib/auth';
 import { useServerStatus } from '../lib/server-status';
 import { OfflineNotice } from '../components/OfflineNotice';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { Icons } from '../components/Icons';
 
 /**
@@ -268,52 +269,61 @@ export function Dashboard() {
         )}
 
         <div className="dash-grid">
-          <Panel title="TRFs received, last 12 months">
-            {monthlyEmpty ? (
-              <p className="chart-empty">No TRFs in this period yet.</p>
-            ) : (
-              <>
-                <p className="sr-only">
-                  {`Monthly TRF receipts over the last 12 months; ${data.monthlyTrfs.reduce((s, p) => s + p.count, 0)} in total.`}
-                </p>
-                <ResponsiveContainer width="100%" height={240}>
-                  <AreaChart data={data.monthlyTrfs} margin={{ top: 8, right: 12, bottom: 4, left: -18 }}>
-                    <defs>
-                      <linearGradient id="trfFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={CHART.primary} stopOpacity={0.2} />
-                        <stop offset="100%" stopColor={CHART.primary} stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid stroke={CHART.grid} vertical={false} />
-                    <XAxis dataKey="label" tick={{ fontSize: 11 }} interval="preserveStartEnd" axisLine={false} tickLine={false} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 11 }} axisLine={false} tickLine={false} />
-                    <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: number) => [`${v} TRF${v === 1 ? '' : 's'}`, 'Received']} />
-                    <Area type="monotone" dataKey="count" stroke={CHART.primary} strokeWidth={2} fill="url(#trfFill)" dot={false} activeDot={{ r: 4 }} isAnimationActive={chartAnim} animationDuration={500} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </>
-            )}
-          </Panel>
+          <ErrorBoundary fallback={<div className="panel-error">Chart unavailable — <button className="btn btn--ghost" onClick={() => setNonce((n) => n + 1)}>Retry</button></div>}>
+            <Panel title="TRFs received, last 12 months">
+              {monthlyEmpty ? (
+                <p className="chart-empty">No TRFs in this period yet.</p>
+              ) : (
+                <>
+                  <p className="sr-only">
+                    {`Monthly TRF receipts over the last 12 months; ${data.monthlyTrfs.reduce((s, p) => s + p.count, 0)} in total.`}
+                  </p>
+                  <ResponsiveContainer width="100%" height={240}>
+                    <AreaChart data={data.monthlyTrfs} margin={{ top: 8, right: 12, bottom: 4, left: -18 }}>
+                      <defs>
+                        <linearGradient id="trfFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={CHART.primary} stopOpacity={0.2} />
+                          <stop offset="100%" stopColor={CHART.primary} stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid stroke={CHART.grid} vertical={false} />
+                      <XAxis dataKey="label" tick={{ fontSize: 11 }} interval="preserveStartEnd" axisLine={false} tickLine={false} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} axisLine={false} tickLine={false} />
+                      <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: number) => [`${v} TRF${v === 1 ? '' : 's'}`, 'Received']} />
+                      <Area type="monotone" dataKey="count" stroke={CHART.primary} strokeWidth={2} fill="url(#trfFill)" dot={false} activeDot={{ r: 4 }} isAnimationActive={chartAnim} animationDuration={500} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </>
+              )}
+            </Panel>
+          </ErrorBoundary>
 
-          <Panel title="TRF status">
-            <StatusBars data={data.trfStatus} palette={TRF_PALETTE} animate={chartAnim}
-              linkFor={(s) => cardLink('trf', { workflowStatus: s })} />
-          </Panel>
+          <ErrorBoundary fallback={<div className="panel-error">Chart unavailable — <button className="btn btn--ghost" onClick={() => setNonce((n) => n + 1)}>Retry</button></div>}>
+            <Panel title="TRF status">
+              <StatusBars data={data.trfStatus} palette={TRF_PALETTE} animate={chartAnim}
+                linkFor={(s) => cardLink('trf', { workflowStatus: s })} />
+            </Panel>
+          </ErrorBoundary>
 
-          <Panel title="Analysis status">
-            <StatusBars data={data.analysisStatus} palette={ANALYSIS_PALETTE} animate={chartAnim}
-              linkFor={canAccessModule('ard') ? () => '#/ard' : undefined} />
-          </Panel>
+          <ErrorBoundary fallback={<div className="panel-error">Chart unavailable — <button className="btn btn--ghost" onClick={() => setNonce((n) => n + 1)}>Retry</button></div>}>
+            <Panel title="Analysis status">
+              <StatusBars data={data.analysisStatus} palette={ANALYSIS_PALETTE} animate={chartAnim}
+                linkFor={canAccessModule('ard') ? () => '#/ard' : undefined} />
+            </Panel>
+          </ErrorBoundary>
 
           {data.showCoa && can('coa.view') && (
-            <Panel title="Certificate status">
-              <StatusBars data={data.coaStatus} palette={COA_PALETTE} animate={chartAnim}
-                linkFor={(s) => cardLink('coa', { status: s })} />
-            </Panel>
+            <ErrorBoundary fallback={<div className="panel-error">Chart unavailable — <button className="btn btn--ghost" onClick={() => setNonce((n) => n + 1)}>Retry</button></div>}>
+              <Panel title="Certificate status">
+                <StatusBars data={data.coaStatus} palette={COA_PALETTE} animate={chartAnim}
+                  linkFor={(s) => cardLink('coa', { status: s })} />
+              </Panel>
+            </ErrorBoundary>
           )}
         </div>
 
-        <Panel title={data.scope === 'own' ? 'Your analyst results' : 'Analyst results'}>
+        <ErrorBoundary fallback={<div className="panel-error">Analyst results unavailable — <button className="btn btn--ghost" onClick={() => setNonce((n) => n + 1)}>Retry</button></div>}>
+          <Panel title={data.scope === 'own' ? 'Your analyst results' : 'Analyst results'}>
           {data.workload.length === 0 ? (
             <p className="chart-empty">No analyst results in this period yet.</p>
           ) : (
@@ -338,6 +348,7 @@ export function Dashboard() {
             </>
           )}
         </Panel>
+        </ErrorBoundary>
 
         <Panel title={data.scope === 'own' ? 'Your TRFs completed' : 'Completed by employee'}>
           {rankedEmployees.length === 0 ? (
@@ -368,56 +379,58 @@ export function Dashboard() {
         </Panel>
 
         {/* Monthly Performance Scorecard */}
-        <Panel title="Monthly performance">
-          <div className="monthly-perf-header">
-            <div className="monthly-perf-month-picker">
-              <button className="btn btn--ghost" onClick={prevMonth} disabled={monthlyLoading} aria-label="Previous month">
-                {Icons.chevronLeft}
-              </button>
-              <span className="monthly-perf-month-label">{monthLabel}</span>
-              {monthEnded && <span className="monthly-perf-final-badge">Month final</span>}
-              <button className="btn btn--ghost" onClick={nextMonth} disabled={monthlyLoading} aria-label="Next month">
-                {Icons.chevronRight}
-              </button>
-            </div>
-            {canViewAll && can('reports.export') && monthlyData && (
-              <button className="btn" onClick={() => exportMonthlyToExcel(monthlyData, selectedMonth)} disabled={monthlyLoading}>
-                {Icons.download} Export to Excel
-              </button>
-            )}
-          </div>
-
-          {monthlyLoading && (
-            <div className="monthly-perf-skeleton">
-              <div className="skel monthly-perf-skel-row" />
-              <div className="skel monthly-perf-skel-row" />
-              <div className="skel monthly-perf-skel-row" />
-            </div>
-          )}
-
-          {monthlyError && (
-            <p className="error-text" role="alert">{monthlyError}</p>
-          )}
-
-          {monthlyData && !monthlyLoading && !monthlyError && (
-            <>
-              {monthlyData.employees.length === 0 ? (
-                <p className="chart-empty">No data for this month.</p>
-              ) : canViewAll ? (
-                <MonthlyPerformanceTable
-                  employees={monthlyData.employees}
-                  teamTotals={monthlyData.teamTotals}
-                  monthEnded={monthEnded}
-                />
-              ) : (
-                <MonthlyPerformanceTiles
-                  employee={monthlyData.employees[0]}
-                  monthEnded={monthEnded}
-                />
+        <ErrorBoundary fallback={<div className="panel-error">Monthly performance unavailable — <button className="btn btn--ghost" onClick={() => loadMonthly(selectedMonth)}>Retry</button></div>}>
+          <Panel title="Monthly performance">
+            <div className="monthly-perf-header">
+              <div className="monthly-perf-month-picker">
+                <button className="btn btn--ghost" onClick={prevMonth} disabled={monthlyLoading} aria-label="Previous month">
+                  {Icons.chevronLeft}
+                </button>
+                <span className="monthly-perf-month-label">{monthLabel}</span>
+                {monthEnded && <span className="monthly-perf-final-badge">Month final</span>}
+                <button className="btn btn--ghost" onClick={nextMonth} disabled={monthlyLoading} aria-label="Next month">
+                  {Icons.chevronRight}
+                </button>
+              </div>
+              {canViewAll && can('reports.export') && monthlyData && (
+                <button className="btn" onClick={() => exportMonthlyToExcel(monthlyData, selectedMonth)} disabled={monthlyLoading}>
+                  {Icons.download} Export to Excel
+                </button>
               )}
-            </>
-          )}
-        </Panel>
+            </div>
+
+            {monthlyLoading && (
+              <div className="monthly-perf-skeleton">
+                <div className="skel monthly-perf-skel-row" />
+                <div className="skel monthly-perf-skel-row" />
+                <div className="skel monthly-perf-skel-row" />
+              </div>
+            )}
+
+            {monthlyError && (
+              <p className="error-text" role="alert">{monthlyError}</p>
+            )}
+
+            {monthlyData && !monthlyLoading && !monthlyError && (
+              <>
+                {monthlyData.employees.length === 0 ? (
+                  <p className="chart-empty">No data for this month.</p>
+                ) : canViewAll ? (
+                  <MonthlyPerformanceTable
+                    employees={monthlyData.employees}
+                    teamTotals={monthlyData.teamTotals}
+                    monthEnded={monthEnded}
+                  />
+                ) : (
+                  <MonthlyPerformanceTiles
+                    employee={monthlyData.employees[0]}
+                    monthEnded={monthEnded}
+                  />
+                )}
+              </>
+            )}
+          </Panel>
+        </ErrorBoundary>
 
         <footer className="dash-foot">
           <dl className="dash-foot__grid">

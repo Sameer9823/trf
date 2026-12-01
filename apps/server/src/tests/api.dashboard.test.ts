@@ -381,8 +381,9 @@ maybe('monthly: result on first day of next month (excluded)', async () => {
 
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  const body = res.body as MonthlyDashboardResult;
-  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  // Server returns payload directly
+  const payload = res.body as MonthlyDashboardPayload;
+  const row = payload.employees.find((e) => e.employeeId === monthlyAnalyst.id);
   assert.ok(row, 'analyst row exists');
   // Should still be 3, not 4 - the next-month result should not be counted
   assert.equal(row.testsApproved, 3, 'next month result not counted in this month');
@@ -391,8 +392,8 @@ maybe('monthly: result on first day of next month (excluded)', async () => {
 maybe('monthly: employee with no activity in month', async () => {
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  const body = res.body as MonthlyDashboardResult;
-  const row = body.data.employees.find((e) => e.employeeId === monthlyNoWork.id);
+  const payload = res.body as MonthlyDashboardPayload;
+  const row = payload.employees.find((e) => e.employeeId === monthlyNoWork.id);
   assert.ok(row, 'employee row exists even with no work');
   assert.equal(row.testsAssigned, 0, '0 tests assigned');
   assert.equal(row.testsSubmitted, 0, '0 tests submitted');
@@ -407,38 +408,38 @@ maybe('monthly: employee with no activity in month', async () => {
 maybe('monthly: scoped user (Analyst) gets 403 for another employee', async () => {
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}&employeeId=${otherAnalyst.id}`, {}, monthlyAnalyst.token);
   assert.equal(res.status, 403, 'Analyst cannot view another employee');
-  assert.equal(res.body.ok, false);
-  assert.ok(res.body.message.includes('only view your own'));
+  // Error response uses { error: { message } } shape
+  assert.ok(res.body.error?.message.includes('only view your own'));
 });
 
 maybe('monthly: scoped user (Viewer) gets 403 for another employee', async () => {
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}&employeeId=${otherAnalyst.id}`, {}, viewer.token);
   assert.equal(res.status, 403, 'Viewer cannot view another employee');
-  assert.equal(res.body.ok, false);
+  assert.ok(res.body.error?.message);
 });
 
 maybe('monthly: Manager sees all rows plus team totals', async () => {
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, monthlyManager.token);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  const body = res.body as MonthlyDashboardResult;
-  assert.ok(body.data.employees.length >= 2, 'Manager sees multiple employees');
-  assert.ok(body.data.teamTotals !== null, 'Manager sees team totals');
-  assert.ok(body.data.teamTotals!.testsAssigned > 0, 'team totals has assigned tests');
+  const payload = res.body as MonthlyDashboardPayload;
+  assert.ok(payload.employees.length >= 2, 'Manager sees multiple employees');
+  assert.ok(payload.teamTotals !== null, 'Manager sees team totals');
+  assert.ok(payload.teamTotals!.testsAssigned > 0, 'team totals has assigned tests');
 });
 
 maybe('monthly: Admin sees all rows plus team totals', async () => {
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  const body = res.body as MonthlyDashboardResult;
-  assert.ok(body.data.employees.length >= 2, 'Admin sees multiple employees');
-  assert.ok(body.data.teamTotals !== null, 'Admin sees team totals');
+  const payload = res.body as MonthlyDashboardPayload;
+  assert.ok(payload.employees.length >= 2, 'Admin sees multiple employees');
+  assert.ok(payload.teamTotals !== null, 'Admin sees team totals');
 });
 
 maybe('monthly: accuracy returns null when no results reviewed', async () => {
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, monthlyNoWork.token);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  const body = res.body as MonthlyDashboardResult;
-  const row = body.data.employees.find((e) => e.employeeId === monthlyNoWork.id);
+  const payload = res.body as MonthlyDashboardPayload;
+  const row = payload.employees.find((e) => e.employeeId === monthlyNoWork.id);
   assert.ok(row, 'employee row exists');
   assert.equal(row.accuracyPct, null, 'accuracy is null when denominator is 0');
 });
@@ -446,8 +447,8 @@ maybe('monthly: accuracy returns null when no results reviewed', async () => {
 maybe('monthly: first-time-right returns null when no approvals', async () => {
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, monthlyNoWork.token);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  const body = res.body as MonthlyDashboardResult;
-  const row = body.data.employees.find((e) => e.employeeId === monthlyNoWork.id);
+  const payload = res.body as MonthlyDashboardPayload;
+  const row = payload.employees.find((e) => e.employeeId === monthlyNoWork.id);
   assert.ok(row, 'employee row exists');
   assert.equal(row.firstTimeRightPct, null, 'FTR is null when denominator is 0');
 });
@@ -455,8 +456,8 @@ maybe('monthly: first-time-right returns null when no approvals', async () => {
 maybe('monthly: TRFs created count', async () => {
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  const body = res.body as MonthlyDashboardResult;
-  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  const payload = res.body as MonthlyDashboardPayload;
+  const row = payload.employees.find((e) => e.employeeId === monthlyAnalyst.id);
   assert.ok(row, 'analyst row exists');
   // TRFs created by the analyst in the month
   assert.ok(row.trfsCreated >= 0, 'trfsCreated is non-negative');
@@ -465,8 +466,8 @@ maybe('monthly: TRFs created count', async () => {
 maybe('monthly: TRFs worked on count', async () => {
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  const body = res.body as MonthlyDashboardResult;
-  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  const payload = res.body as MonthlyDashboardPayload;
+  const row = payload.employees.find((e) => e.employeeId === monthlyAnalyst.id);
   assert.ok(row, 'analyst row exists');
   assert.ok(row.trfsWorkedOn >= 1, 'trfsWorkedOn >= 1 (worked on at least one TRF)');
 });
@@ -484,8 +485,8 @@ maybe('monthly: open and overdue at month end', async () => {
 
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  const body = res.body as MonthlyDashboardResult;
-  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  const payload = res.body as MonthlyDashboardPayload;
+  const row = payload.employees.find((e) => e.employeeId === monthlyAnalyst.id);
   assert.ok(row, 'analyst row exists');
   assert.ok(row.testsOpenAtMonthEnd >= 1, 'open tests at month end >= 1');
   assert.ok(row.testsOverdueAtMonthEnd >= 1, 'overdue tests at month end >= 1');
@@ -498,10 +499,81 @@ maybe('monthly: outcome NA counted', async () => {
 
   const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  const body = res.body as MonthlyDashboardResult;
-  const row = body.data.employees.find((e) => e.employeeId === monthlyAnalyst.id);
+  const payload = res.body as MonthlyDashboardPayload;
+  const row = payload.employees.find((e) => e.employeeId === monthlyAnalyst.id);
   assert.ok(row, 'analyst row exists');
   assert.ok(row.outcomeNa >= 1, 'NA outcome counted');
+});
+
+maybe('monthly: response matches MonthlyDashboardPayload shape (Analyst)', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, monthlyAnalyst.token);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  // Server now returns payload directly, not wrapped in { ok: true, data: ... }
+  const payload = res.body as MonthlyDashboardPayload;
+  // Verify required fields
+  assert.ok(typeof payload.month === 'string' && /^\d{4}-\d{2}$/.test(payload.month), 'month is YYYY-MM');
+  assert.equal(payload.month, TEST_MONTH);
+  assert.ok(typeof payload.monthEnded === 'boolean', 'monthEnded is boolean');
+  assert.ok(payload.scope === 'own' || payload.scope === 'all', 'scope is own or all');
+  assert.ok(Array.isArray(payload.employees), 'employees is array');
+  assert.equal(payload.employees.length, 1, 'Analyst sees only own row');
+  const emp = payload.employees[0];
+  assert.ok(typeof emp.employeeId === 'number', 'employeeId is number');
+  assert.ok(typeof emp.employeeName === 'string', 'employeeName is string');
+  // All numeric fields present
+  assert.ok(typeof emp.trfsCreated === 'number');
+  assert.ok(typeof emp.trfsWorkedOn === 'number');
+  assert.ok(typeof emp.trfsCompleted === 'number');
+  assert.ok(typeof emp.testsAssigned === 'number');
+  assert.ok(typeof emp.testsSubmitted === 'number');
+  assert.ok(typeof emp.testsApproved === 'number');
+  assert.ok(typeof emp.testsRejected === 'number');
+  assert.ok(typeof emp.testsRetests === 'number');
+  assert.ok(typeof emp.testsOpenAtMonthEnd === 'number');
+  assert.ok(typeof emp.testsOverdueAtMonthEnd === 'number');
+  assert.ok(emp.accuracyPct === null || typeof emp.accuracyPct === 'number', 'accuracyPct is number or null');
+  assert.ok(emp.firstTimeRightPct === null || typeof emp.firstTimeRightPct === 'number', 'firstTimeRightPct is number or null');
+  assert.ok(typeof emp.outcomePass === 'number');
+  assert.ok(typeof emp.outcomeFail === 'number');
+  assert.ok(typeof emp.outcomeNotSpecified === 'number');
+  assert.ok(typeof emp.outcomeNa === 'number');
+  assert.ok(emp.avgTurnaroundDays === null || typeof emp.avgTurnaroundDays === 'number', 'avgTurnaroundDays is number or null');
+  // teamTotals is null for scoped user
+  assert.equal(payload.teamTotals, null, 'teamTotals is null for scoped user');
+  assert.ok(typeof payload.generatedAt === 'string', 'generatedAt is string');
+});
+
+maybe('monthly: response matches MonthlyDashboardPayload shape (Admin)', async () => {
+  const res = await api(`/api/dashboard/monthly?month=${TEST_MONTH}`, {}, adminToken);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const payload = res.body as MonthlyDashboardPayload;
+  // Verify required fields
+  assert.ok(typeof payload.month === 'string' && /^\d{4}-\d{2}$/.test(payload.month), 'month is YYYY-MM');
+  assert.equal(payload.month, TEST_MONTH);
+  assert.ok(typeof payload.monthEnded === 'boolean', 'monthEnded is boolean');
+  assert.ok(payload.scope === 'own' || payload.scope === 'all', 'scope is own or all');
+  assert.ok(Array.isArray(payload.employees), 'employees is array');
+  assert.ok(payload.employees.length >= 2, 'Admin sees multiple employees');
+  assert.equal(payload.scope, 'all', 'Admin scope is all');
+  // teamTotals is present for Admin
+  assert.ok(payload.teamTotals !== null, 'teamTotals is present for Admin');
+  const totals = payload.teamTotals!;
+  assert.ok(typeof totals.trfsCreated === 'number');
+  assert.ok(typeof totals.testsAssigned === 'number');
+  assert.ok(typeof totals.testsSubmitted === 'number');
+  assert.ok(typeof totals.testsApproved === 'number');
+  assert.ok(typeof totals.testsRejected === 'number');
+  assert.ok(typeof totals.testsRetests === 'number');
+  assert.ok(typeof totals.testsOpenAtMonthEnd === 'number');
+  assert.ok(typeof totals.testsOverdueAtMonthEnd === 'number');
+  assert.ok(totals.accuracyPct === null || typeof totals.accuracyPct === 'number');
+  assert.ok(totals.firstTimeRightPct === null || typeof totals.firstTimeRightPct === 'number');
+  assert.ok(typeof totals.outcomePass === 'number');
+  assert.ok(typeof totals.outcomeFail === 'number');
+  assert.ok(typeof totals.outcomeNotSpecified === 'number');
+  assert.ok(typeof totals.outcomeNa === 'number');
+  assert.ok(totals.avgTurnaroundDays === null || typeof totals.avgTurnaroundDays === 'number');
+  assert.ok(typeof payload.generatedAt === 'string', 'generatedAt is string');
 });
 
 maybe('cleanup: the TRFs and users created above are removed', async () => {
