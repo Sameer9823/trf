@@ -11,6 +11,86 @@ export interface StatusSlice<T extends string> {
   count: number;
 }
 
+/** Monthly performance metrics for one employee in one month. */
+export interface MonthlyEmployeeRow {
+  employeeId: number;
+  employeeName: string;
+  /** TRFs created by the employee in the month. */
+  trfsCreated: number;
+  /** TRFs where the employee ran at least one test in the month. */
+  trfsWorkedOn: number;
+  /** TRFs locked (finally approved) in the month that the employee worked on. */
+  trfsCompleted: number;
+  /** Tests assigned to the employee in the month. */
+  testsAssigned: number;
+  /** Tests submitted by the employee in the month. */
+  testsSubmitted: number;
+  /** Tests approved (AGM review) in the month. */
+  testsApproved: number;
+  /** Tests rejected (AGM review) in the month. Counts from history, not current status. */
+  testsRejected: number;
+  /** Tests that were rejected and later resubmitted (retests required) in the month. */
+  testsRetests: number;
+  /** Tests still open (not Completed/Cancelled) at month end. */
+  testsOpenAtMonthEnd: number;
+  /** Tests overdue at month end. */
+  testsOverdueAtMonthEnd: number;
+  /** Accuracy: approved / (approved + rejected) for results reviewed in the month. */
+  accuracyPct: number | null;
+  /** First-time-right: results approved without an earlier rejection / results submitted. */
+  firstTimeRightPct: number | null;
+  /** Result outcomes: Pass count. */
+  outcomePass: number;
+  /** Result outcomes: Fail count. */
+  outcomeFail: number;
+  /** Result outcomes: Not Specified count. */
+  outcomeNotSpecified: number;
+  /** Result outcomes: NA count. */
+  outcomeNa: number;
+  /** Average turnaround: assignment to submission, in days. */
+  avgTurnaroundDays: number | null;
+}
+
+/** Totals row for the team (sum across all employees). */
+export interface MonthlyTeamTotals {
+  trfsCreated: number;
+  trfsWorkedOn: number;
+  trfsCompleted: number;
+  testsAssigned: number;
+  testsSubmitted: number;
+  testsApproved: number;
+  testsRejected: number;
+  testsRetests: number;
+  testsOpenAtMonthEnd: number;
+  testsOverdueAtMonthEnd: number;
+  accuracyPct: number | null;
+  firstTimeRightPct: number | null;
+  outcomePass: number;
+  outcomeFail: number;
+  outcomeNotSpecified: number;
+  outcomeNa: number;
+  avgTurnaroundDays: number | null;
+}
+
+/** Payload for the monthly performance endpoint. */
+export interface MonthlyDashboardPayload {
+  /** The month in YYYY-MM format. */
+  month: string;
+  /** True once the month has ended (server date > month last day 23:59). */
+  monthEnded: boolean;
+  /** Scope of the data: 'all' for AGM/Manager/Admin, 'own' for Analyst/Viewer/Formulation. */
+  scope: 'all' | 'own';
+  /** Per-employee rows (one per active employee when scope=all, or just the current employee). */
+  employees: MonthlyEmployeeRow[];
+  /** Team totals row (only when scope=all). */
+  teamTotals: MonthlyTeamTotals | null;
+  generatedAt: string;
+}
+
+export type MonthlyDashboardResult =
+  | { ok: true; data: MonthlyDashboardPayload }
+  | { ok: false; message: string };
+
 /** The headline numbers across the top of the dashboard. */
 export interface DashboardTotals {
   trfTotal: number;

@@ -1,11 +1,18 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import type { AnalystResultRow, DashboardPayload, StatusSlice } from '@trf/shared';
+import type {
+  AnalystResultRow,
+  DashboardPayload,
+  MonthlyDashboardPayload,
+  MonthlyEmployeeRow,
+  MonthlyTeamTotals,
+  StatusSlice,
+} from '@trf/shared';
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, ResponsiveContainer,
   Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { cardLink, loadDashboard } from '../lib/dashboard';
+import { cardLink, loadDashboard, loadMonthlyDashboard } from '../lib/dashboard';
 import { useAuth } from '../lib/auth';
 import { useServerStatus } from '../lib/server-status';
 import { OfflineNotice } from '../components/OfflineNotice';
@@ -27,6 +34,15 @@ export function Dashboard() {
   // Chart draw-in plays once per session, on the first data only; never on refresh.
   const [animateCharts, setAnimateCharts] = useState(true);
 
+  // Monthly performance state
+  const [monthlyData, setMonthlyData] = useState<MonthlyDashboardPayload | null>(null);
+  const [monthlyLoading, setMonthlyLoading] = useState(false);
+  const [monthlyError, setMonthlyError] = useState<string | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
+
   const load = useCallback(async () => {
     setLoading(true);
     const res = await loadDashboard();
@@ -35,6 +51,16 @@ export function Dashboard() {
     setError(null);
     setData(res.data);
   }, []);
+
+  const loadMonthly = useCallback(async (month: string) => {
+    setMonthlyLoading(true);
+    setMonthlyError(null);
+    const employeeId = (employee && !can('trf.viewAll')) ? employee.id : undefined;
+    const res = await loadMonthlyDashboard(month, employeeId);
+    setMonthlyLoading(false);
+    if (!res.ok) { setMonthlyError(res.message); setMonthlyData(null); return; }
+    setMonthlyData(res.data);
+  }, [employee, can]);
 
   useEffect(() => {
     if (state === 'offline') { setLoading(false); return; }
@@ -46,6 +72,11 @@ export function Dashboard() {
     const id = setTimeout(() => setAnimateCharts(false), 700);
     return () => clearTimeout(id);
   }, [data]);
+
+  // Load monthly data when month changes
+  useEffect(() => {
+    void loadMonthly(selectedMonth);
+  }, [selectedMonth, loadMonthly]);
 
   const prefersReduced = useMemo(
     () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
@@ -133,6 +164,28 @@ export function Dashboard() {
     (a, b) => b.total - a.total || b.completed - a.completed,
   );
   const monthlyEmpty = data.monthlyTrfs.every((p) => p.count === 0);
+
+  // Monthly performance helpers
+  const canViewAll = employee ? can('trf.viewAll') : false;
+  const [yearStr, monthStr] = selectedMonth.split('-');
+  const monthLabel = monthLabelFor(selectedMonth);
+  const monthEnded = monthlyData?.monthEnded ?? false;
+
+  const prevMonth = () => {
+    const d = new Date(Number(yearStr), Number(monthStr) - 1, 1);
+    d.setMonth(d.getMonth() - 1);
+    setSelectedMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  };
+  const nextMonth = () => {
+    const d = new Date(Number(yearStr), Number(monthStr) - 1, 1);
+    d.setMonth(d.getMonth() + 1);
+    const now = new Date();
+    const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const nextMonthStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    if (nextMonthStr <= currentMonthStr) {
+      setSelectedMonth(nextMonthStr);
+    }
+  };
 
   return (
     <div className="page page--wide">
@@ -302,7 +355,7 @@ export function Dashboard() {
                       aria-valuemin={0}
                       aria-valuemax={row.total}
                       aria-valuenow={row.completed}
-                      aria-label={`${row.employeeName}: ${row.completed} of ${row.total} TRFs completed`}
+                      aria-label={`${row.employeeName}: ${row.completed} of {row.total} TRFs completed`}
                     >
                       <span className="emp-progress__fill" style={{ transform: `scaleX(${row.total > 0 ? row.completed / row.total : 0})` }} />
                     </span>
@@ -311,6 +364,58 @@ export function Dashboard() {
                 );
               })}
             </ul>
+          )}
+        </Panel>
+
+        {/* Monthly Performance Scorecard */}
+        <Panel title="Monthly performance">
+          <div className="monthly-perf-header">
+            <div className="monthly-perf-month-picker">
+              <button className="btn btn--ghost" onClick={prevMonth} disabled={monthlyLoading} aria-label="Previous month">
+                {Icons.chevronLeft}
+              </button>
+              <span className="monthly-perf-month-label">{monthLabel}</span>
+              {monthEnded && <span className="monthly-perf-final-badge">Month final</span>}
+              <button className="btn btn--ghost" onClick={nextMonth} disabled={monthlyLoading} aria-label="Next month">
+                {Icons.chevronRight}
+              </button>
+            </div>
+            {canViewAll && can('reports.export') && monthlyData && (
+              <button className="btn" onClick={() => exportMonthlyToExcel(monthlyData, selectedMonth)} disabled={monthlyLoading}>
+                {Icons.download} Export to Excel
+              </button>
+            )}
+          </div>
+
+          {monthlyLoading && (
+            <div className="monthly-perf-skeleton">
+              <div className="skel monthly-perf-skel-row" />
+              <div className="skel monthly-perf-skel-row" />
+              <div className="skel monthly-perf-skel-row" />
+            </div>
+          )}
+
+          {monthlyError && (
+            <p className="error-text" role="alert">{monthlyError}</p>
+          )}
+
+          {monthlyData && !monthlyLoading && !monthlyError && (
+            <>
+              {monthlyData.employees.length === 0 ? (
+                <p className="chart-empty">No data for this month.</p>
+              ) : canViewAll ? (
+                <MonthlyPerformanceTable
+                  employees={monthlyData.employees}
+                  teamTotals={monthlyData.teamTotals}
+                  monthEnded={monthEnded}
+                />
+              ) : (
+                <MonthlyPerformanceTiles
+                  employee={monthlyData.employees[0]}
+                  monthEnded={monthEnded}
+                />
+              )}
+            </>
           )}
         </Panel>
 
@@ -331,6 +436,139 @@ export function Dashboard() {
       </div>
     </div>
   );
+}
+
+// --- Monthly Performance Components ---
+
+function MonthlyPerformanceTiles({ employee, monthEnded }: { employee: MonthlyEmployeeRow; monthEnded: boolean }) {
+  const tiles: { label: string; value: string | number; tone: Tone; hint?: string }[] = [
+    { label: 'TRFs Created', value: employee.trfsCreated, tone: 'info', hint: 'TRFs you created this month' },
+    { label: 'TRFs Worked On', value: employee.trfsWorkedOn, tone: 'info', hint: 'TRFs where you ran at least one test' },
+    { label: 'TRFs Completed', value: employee.trfsCompleted, tone: 'ok', hint: 'TRFs locked (finally approved) this month' },
+    { label: 'Tests Assigned', value: employee.testsAssigned, tone: 'neutral', hint: 'Tests assigned to you this month' },
+    { label: 'Tests Submitted', value: employee.testsSubmitted, tone: 'info', hint: 'Tests you submitted this month' },
+    { label: 'Tests Approved', value: employee.testsApproved, tone: 'ok', hint: 'Tests approved by AGM this month' },
+    { label: 'Tests Rejected', value: employee.testsRejected, tone: 'danger', hint: 'Tests rejected by AGM this month (from history)' },
+    { label: 'Retests Required', value: employee.testsRetests, tone: 'warn', hint: 'Tests moved to Re-test Required this month' },
+    { label: 'Open at Month End', value: employee.testsOpenAtMonthEnd, tone: 'neutral', hint: 'Tests still open at month end' },
+    { label: 'Overdue at Month End', value: employee.testsOverdueAtMonthEnd, tone: employee.testsOverdueAtMonthEnd > 0 ? 'danger' : 'neutral', hint: 'Tests overdue at month end' },
+    {
+      label: 'Accuracy %',
+      value: employee.accuracyPct !== null ? `${employee.accuracyPct.toFixed(1)}%` : 'n/a',
+      tone: employee.accuracyPct !== null && employee.accuracyPct >= 90 ? 'ok' : employee.accuracyPct !== null && employee.accuracyPct >= 70 ? 'warn' : employee.accuracyPct !== null ? 'danger' : 'neutral',
+      hint: 'Approved ÷ (Approved + Rejected) for results reviewed this month'
+    },
+    {
+      label: 'First-Time-Right %',
+      value: employee.firstTimeRightPct !== null ? `${employee.firstTimeRightPct.toFixed(1)}%` : 'n/a',
+      tone: employee.firstTimeRightPct !== null && employee.firstTimeRightPct >= 90 ? 'ok' : employee.firstTimeRightPct !== null && employee.firstTimeRightPct >= 70 ? 'warn' : employee.firstTimeRightPct !== null ? 'danger' : 'neutral',
+      hint: 'Results approved without earlier rejection ÷ Results submitted'
+    },
+    { label: 'Pass', value: employee.outcomePass, tone: 'ok', hint: 'Approved results with Pass outcome' },
+    { label: 'Fail', value: employee.outcomeFail, tone: 'danger', hint: 'Approved results with Fail outcome' },
+    { label: 'Not Specified', value: employee.outcomeNotSpecified, tone: 'warn', hint: 'Approved results with Not Specified outcome' },
+    { label: 'NA', value: employee.outcomeNa, tone: 'neutral', hint: 'Approved results with NA outcome' },
+    {
+      label: 'Avg Turnaround (days)',
+      value: employee.avgTurnaroundDays !== null ? employee.avgTurnaroundDays.toFixed(1) : 'n/a',
+      tone: 'info',
+      hint: 'Assignment to submission, for results submitted this month'
+    },
+  ];
+
+  return (
+    <div className="monthly-perf-tiles">
+      {tiles.map((tile) => (
+        <div key={tile.label} className={`monthly-perf-tile monthly-perf-tile--${tile.tone}`}>
+          <span className="monthly-perf-tile__label">{tile.label}</span>
+          <span className="monthly-perf-tile__value">{typeof tile.value === 'number' ? tile.value.toLocaleString() : tile.value}</span>
+          {tile.hint && <span className="monthly-perf-tile__hint">{tile.hint}</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MonthlyPerformanceTable({
+  employees,
+  teamTotals,
+  monthEnded,
+}: {
+  employees: MonthlyEmployeeRow[];
+  teamTotals: MonthlyTeamTotals | null;
+  monthEnded: boolean;
+}) {
+  const navigate = useNavigate();
+
+  const columns: { key: keyof MonthlyEmployeeRow; label: string; format?: (v: unknown) => string }[] = [
+    { key: 'employeeName', label: 'Employee' },
+    { key: 'trfsCreated', label: 'TRFs Created' },
+    { key: 'trfsWorkedOn', label: 'TRFs Worked On' },
+    { key: 'trfsCompleted', label: 'TRFs Completed' },
+    { key: 'testsAssigned', label: 'Tests Assigned' },
+    { key: 'testsSubmitted', label: 'Tests Submitted' },
+    { key: 'testsApproved', label: 'Tests Approved' },
+    { key: 'testsRejected', label: 'Tests Rejected' },
+    { key: 'testsRetests', label: 'Retests' },
+    { key: 'testsOpenAtMonthEnd', label: 'Open at Month End' },
+    { key: 'testsOverdueAtMonthEnd', label: 'Overdue at Month End' },
+    { key: 'accuracyPct', label: 'Accuracy %', format: (v) => v !== null ? `${(v as number).toFixed(1)}%` : 'n/a' },
+    { key: 'firstTimeRightPct', label: 'First-Time-Right %', format: (v) => v !== null ? `${(v as number).toFixed(1)}%` : 'n/a' },
+    { key: 'outcomePass', label: 'Pass' },
+    { key: 'outcomeFail', label: 'Fail' },
+    { key: 'outcomeNotSpecified', label: 'Not Specified' },
+    { key: 'outcomeNa', label: 'NA' },
+    { key: 'avgTurnaroundDays', label: 'Avg Turnaround (days)', format: (v) => v !== null ? (v as number).toFixed(1) : 'n/a' },
+  ];
+
+  const allRows = [...employees];
+  if (teamTotals) {
+    allRows.push({ ...teamTotals, employeeId: -1, employeeName: 'TOTAL' } as MonthlyEmployeeRow);
+  }
+
+  return (
+    <div className="monthly-perf-table-wrap">
+      <table className="monthly-perf-table" role="grid">
+        <thead>
+          <tr>
+            {columns.map((col) => (
+              <th key={col.key} scope="col">{col.label}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {allRows.map((row, rowIndex) => (
+            <tr key={row.employeeId} className={row.employeeId === -1 ? 'monthly-perf-total-row' : ''}>
+              {columns.map((col) => {
+                const value = row[col.key];
+                const formatted = col.format ? col.format(value) : (typeof value === 'number' ? value.toLocaleString() : String(value ?? ''));
+                return (
+                  <td key={col.key} className={col.key === 'employeeName' ? 'monthly-perf-name-col' : ''}>
+                    {formatted}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {monthEnded && <p className="monthly-perf-final-note">Month final — figures are locked.</p>}
+    </div>
+  );
+}
+
+function monthLabelFor(month: string): string {
+  const [year, m] = month.split('-');
+  const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${names[Number(m) - 1] ?? m} ${year}`;
+}
+
+function exportMonthlyToExcel(data: MonthlyDashboardPayload, month: string) {
+  // Reuse the existing export endpoint
+  const params = new URLSearchParams({ month, sheets: 'Monthly Performance' });
+  const apiPath = `/api/reports/export.xlsx?${params.toString()}`;
+  const fileName = `Monthly_Performance_${month}.xlsx`;
+  window.trf.downloadBlob(apiPath, fileName);
 }
 
 const TOOLTIP_STYLE = {

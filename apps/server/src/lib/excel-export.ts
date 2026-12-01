@@ -731,6 +731,253 @@ export async function buildExportWorkbook(
     ], rows) });
   }
 
+  if (sheets.includes('Monthly Performance')) {
+    const month = filters.dateFrom ?? today(); // dateFrom carries YYYY-MM for monthly performance
+    const [yearStr, monthStr] = month.split('-');
+    const year = Number(yearStr);
+    const monthNum = Number(monthStr);
+    const monthStart = `${year}-${String(monthNum).padStart(2, '0')}-01`;
+    const lastDay = new Date(year, monthNum, 0).getDate();
+    const monthEnd = `${year}-${String(monthNum).padStart(2, '0')}-${String(lastDay).padStart(2, '0')} 23:59:59`;
+
+    const where = new Clauses();
+    if (self) where.bind('e.id = ?', self);
+
+    const { rows } = await pool.query<{
+      employee_id: number;
+      employee_name: string;
+      trfs_created: string;
+      trfs_worked_on: string;
+      trfs_completed: string;
+      tests_assigned: string;
+      tests_submitted: string;
+      tests_approved: string;
+      tests_rejected: string;
+      tests_retests: string;
+      tests_open_at_month_end: string;
+      tests_overdue_at_month_end: string;
+      accuracy_pct: string | null;
+      first_time_right_pct: string | null;
+      outcome_pass: string;
+      outcome_fail: string;
+      outcome_not_specified: string;
+      outcome_na: string;
+      avg_turnaround_days: string | null;
+    }>(`
+      WITH
+      trfs_created_cte AS (
+        SELECT t.created_by AS emp_id, count(*)::int AS cnt
+        FROM trfs t
+        WHERE t.deleted_at IS NULL
+          AND t.trf_date >= $1::date
+          AND t.trf_date <= $2::date
+        GROUP BY t.created_by
+      ),
+      trfs_worked_cte AS (
+        SELECT ataa.analyst_id AS emp_id, count(DISTINCT ata.trf_id)::int AS cnt
+        FROM ard_test_assignments ata
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE ata.assigned_at >= $3::timestamptz
+          AND ata.assigned_at <= $4::timestamptz
+          AND ata.status <> 'Cancelled'
+        GROUP BY ataa.analyst_id
+      ),
+      trfs_completed_cte AS (
+        SELECT ataa.analyst_id AS emp_id, count(DISTINCT ata.trf_id)::int AS cnt
+        FROM ard_test_assignments ata
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        JOIN trfs t ON t.id = ata.trf_id
+        WHERE ataa.analyst_id IS NOT NULL
+          AND t.workflow_status = 'Completed'
+          AND t.locked_at >= $3::timestamptz
+          AND t.locked_at <= $4::timestamptz
+          AND t.deleted_at IS NULL
+          AND ata.status <> 'Cancelled'
+        GROUP BY ataa.analyst_id
+      ),
+      assignments_cte AS (
+        SELECT ataa.analyst_id AS emp_id, ata.id AS assignment_id, ata.assigned_at, ata.due_date, ata.status,
+               r.review_status, r.outcome, r.submitted_at, r.reviewed_at
+        FROM ard_test_assignments ata
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        LEFT JOIN ard_assignment_results r ON r.assignment_id = ata.id
+        WHERE ata.assigned_at >= $3::timestamptz
+          AND ata.assigned_at <= $4::timestamptz
+          AND ata.status <> 'Cancelled'
+      ),
+      rejections_cte AS (
+        SELECT ataa.analyst_id AS emp_id, ath.assignment_id
+        FROM ard_test_assignment_history ath
+        JOIN ard_test_assignments ata ON ata.id = ath.assignment_id
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE ath.action = 'RESULT_REJECTED'
+          AND ath.changed_at >= $3::timestamptz
+          AND ath.changed_at <= $4::timestamptz
+      ),
+      retests_cte AS (
+        SELECT ataa.analyst_id AS emp_id, ath.assignment_id
+        FROM ard_test_assignment_history ath
+        JOIN ard_test_assignments ata ON ata.id = ath.assignment_id
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE ath.action = 'STATUS_CHANGED'
+          AND ath.new_status = 'Re-test Required'
+          AND ath.changed_at >= $3::timestamptz
+          AND ath.changed_at <= $4::timestamptz
+      ),
+      ftr_cte AS (
+        SELECT ataa.analyst_id AS emp_id, count(*)::int AS cnt
+        FROM ard_assignment_results r
+        JOIN ard_test_assignments ata ON ata.id = r.assignment_id
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE r.review_status = 'Approved'
+          AND r.reviewed_at >= $3::timestamptz
+          AND r.reviewed_at <= $4::timestamptz
+          AND NOT EXISTS (
+            SELECT 1 FROM ard_test_assignment_history ath
+            WHERE ath.assignment_id = r.assignment_id
+              AND ath.action = 'RESULT_REJECTED'
+              AND ath.changed_at < r.reviewed_at
+          )
+        GROUP BY ataa.analyst_id
+      ),
+      turnaround_cte AS (
+        SELECT ataa.analyst_id AS emp_id,
+               avg(EXTRACT(EPOCH FROM (r.submitted_at - ata.assigned_at)) / 86400)::numeric(10,2) AS avg_days
+        FROM ard_assignment_results r
+        JOIN ard_test_assignments ata ON ata.id = r.assignment_id
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE r.submitted_at IS NOT NULL
+          AND r.submitted_at >= $3::timestamptz
+          AND r.submitted_at <= $4::timestamptz
+        GROUP BY ataa.analyst_id
+      ),
+      open_at_end_cte AS (
+        SELECT ataa.analyst_id AS emp_id,
+               count(*)::int AS open_cnt,
+               count(*) FILTER (WHERE ata.due_date IS NOT NULL AND ata.due_date < $5::date AND ata.status NOT IN ('Completed', 'Cancelled'))::int AS overdue_cnt
+        FROM ard_test_assignments ata
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE ata.assigned_at <= $5::timestamptz
+          AND ata.status NOT IN ('Completed', 'Cancelled')
+        GROUP BY ataa.analyst_id
+      )
+      SELECT
+        e.id AS employee_id,
+        e.full_name AS employee_name,
+        COALESCE(tc.cnt, 0)::text AS trfs_created,
+        COALESCE(tw.cnt, 0)::text AS trfs_worked_on,
+        COALESCE(tcomp.cnt, 0)::text AS trfs_completed,
+        COALESCE(count(a.assignment_id), 0)::text AS tests_assigned,
+        COALESCE(count(a.assignment_id) FILTER (WHERE a.submitted_at IS NOT NULL), 0)::text AS tests_submitted,
+        COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0)::text AS tests_approved,
+        COALESCE(count(DISTINCT rej.assignment_id), 0)::text AS tests_rejected,
+        COALESCE(rt.cnt, 0)::text AS tests_retests,
+        COALESCE(o.open_cnt, 0)::text AS tests_open_at_month_end,
+        COALESCE(o.overdue_cnt, 0)::text AS tests_overdue_at_month_end,
+        CASE
+          WHEN (COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) +
+                COALESCE(count(DISTINCT rej.assignment_id), 0)) = 0 THEN NULL
+          ELSE round(100.0 * COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) /
+               (COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) +
+                COALESCE(count(DISTINCT rej.assignment_id), 0)), 1)
+        END::text AS accuracy_pct,
+        COALESCE(ftr.cnt, 0)::text AS first_time_right_pct,
+        COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Pass'), 0)::text AS outcome_pass,
+        COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Fail'), 0)::text AS outcome_fail,
+        COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Not Specified'), 0)::text AS outcome_not_specified,
+        COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'NA'), 0)::text AS outcome_na,
+        t.avg_days::text AS avg_turnaround_days
+      FROM employees e
+      LEFT JOIN trfs_created_cte tc ON tc.emp_id = e.id
+      LEFT JOIN trfs_worked_cte tw ON tw.emp_id = e.id
+      LEFT JOIN trfs_completed_cte tcomp ON tcomp.emp_id = e.id
+      LEFT JOIN assignments_cte a ON a.emp_id = e.id
+      LEFT JOIN rejections_cte rej ON rej.emp_id = e.id
+      LEFT JOIN retests_cte rt ON rt.emp_id = e.id
+      LEFT JOIN ftr_cte ftr ON ftr.emp_id = e.id
+      LEFT JOIN turnaround_cte t ON t.emp_id = e.id
+      LEFT JOIN open_at_end_cte o ON o.emp_id = e.id
+      WHERE e.is_active = TRUE${where.where ? ` AND ${where.where}` : ''}
+      ORDER BY e.full_name ASC
+    `, [monthStart, monthEnd, monthStart, monthEnd, monthEnd, ...where.params]);
+
+    const dataRows = rows.map((r) => ({
+      employeeName: r.employee_name,
+      trfsCreated: Number(r.trfs_created),
+      trfsWorkedOn: Number(r.trfs_worked_on),
+      trfsCompleted: Number(r.trfs_completed),
+      testsAssigned: Number(r.tests_assigned),
+      testsSubmitted: Number(r.tests_submitted),
+      testsApproved: Number(r.tests_approved),
+      testsRejected: Number(r.tests_rejected),
+      testsRetests: Number(r.tests_retests),
+      testsOpenAtMonthEnd: Number(r.tests_open_at_month_end),
+      testsOverdueAtMonthEnd: Number(r.tests_overdue_at_month_end),
+      accuracyPct: r.accuracy_pct !== null ? Number(r.accuracy_pct) : 'n/a',
+      firstTimeRightPct: r.first_time_right_pct !== null ? Number(r.first_time_right_pct) : 'n/a',
+      outcomePass: Number(r.outcome_pass),
+      outcomeFail: Number(r.outcome_fail),
+      outcomeNotSpecified: Number(r.outcome_not_specified),
+      outcomeNa: Number(r.outcome_na),
+      avgTurnaroundDays: r.avg_turnaround_days !== null ? Number(r.avg_turnaround_days) : 'n/a',
+    }));
+
+    // Add team totals row
+    if (dataRows.length > 0) {
+      type DataRow = typeof dataRows[0];
+      const sum = (field: keyof DataRow) => dataRows.reduce((acc, r) => acc + (typeof r[field] === 'number' ? (r[field] as number) : 0), 0);
+      const totalApproved = sum('testsApproved');
+      const totalRejected = sum('testsRejected');
+      const totalSubmitted = sum('testsSubmitted');
+      const totalFirstTimeRight = dataRows.reduce((acc, r) => acc + (typeof r.firstTimeRightPct === 'number' ? Math.round((r.firstTimeRightPct as number) * r.testsSubmitted / 100) : 0), 0);
+      const hasTurnaround = dataRows.some(r => typeof r.avgTurnaroundDays === 'number');
+
+      dataRows.push({
+        employeeName: 'TOTAL',
+        trfsCreated: sum('trfsCreated'),
+        trfsWorkedOn: sum('trfsWorkedOn'),
+        trfsCompleted: sum('trfsCompleted'),
+        testsAssigned: sum('testsAssigned'),
+        testsSubmitted: sum('testsSubmitted'),
+        testsApproved: totalApproved,
+        testsRejected: totalRejected,
+        testsRetests: sum('testsRetests'),
+        testsOpenAtMonthEnd: sum('testsOpenAtMonthEnd'),
+        testsOverdueAtMonthEnd: sum('testsOverdueAtMonthEnd'),
+        accuracyPct: totalApproved + totalRejected === 0 ? 'n/a' : Math.round(1000 * totalApproved / (totalApproved + totalRejected)) / 10,
+        firstTimeRightPct: totalSubmitted === 0 ? 'n/a' : Math.round(1000 * totalFirstTimeRight / totalSubmitted) / 10,
+        outcomePass: sum('outcomePass'),
+        outcomeFail: sum('outcomeFail'),
+        outcomeNotSpecified: sum('outcomeNotSpecified'),
+        outcomeNa: sum('outcomeNa'),
+        avgTurnaroundDays: hasTurnaround
+          ? Math.round(100 * dataRows.filter(r => typeof r.avgTurnaroundDays === 'number').reduce((acc, r) => acc + (r.avgTurnaroundDays as number), 0) / dataRows.filter(r => typeof r.avgTurnaroundDays === 'number').length) / 100
+          : 'n/a',
+      });
+    }
+
+    results.push({ name: 'Monthly Performance', rowCount: addSheet(book, 'Monthly Performance', [
+      { header: 'Employee', key: 'employeeName', width: 28 },
+      { header: 'TRFs Created', key: 'trfsCreated', width: 16 },
+      { header: 'TRFs Worked On', key: 'trfsWorkedOn', width: 16 },
+      { header: 'TRFs Completed', key: 'trfsCompleted', width: 16 },
+      { header: 'Tests Assigned', key: 'testsAssigned', width: 16 },
+      { header: 'Tests Submitted', key: 'testsSubmitted', width: 18 },
+      { header: 'Tests Approved', key: 'testsApproved', width: 16 },
+      { header: 'Tests Rejected', key: 'testsRejected', width: 16 },
+      { header: 'Retests Required', key: 'testsRetests', width: 18 },
+      { header: 'Open at Month End', key: 'testsOpenAtMonthEnd', width: 20 },
+      { header: 'Overdue at Month End', key: 'testsOverdueAtMonthEnd', width: 22 },
+      { header: 'Accuracy %', key: 'accuracyPct', width: 14 },
+      { header: 'First-Time-Right %', key: 'firstTimeRightPct', width: 20 },
+      { header: 'Pass', key: 'outcomePass', width: 10 },
+      { header: 'Fail', key: 'outcomeFail', width: 10 },
+      { header: 'Not Specified', key: 'outcomeNotSpecified', width: 16 },
+      { header: 'NA', key: 'outcomeNa', width: 8 },
+      { header: 'Avg Turnaround (days)', key: 'avgTurnaroundDays', width: 22 },
+    ], dataRows) });
+  }
+
   if (sheets.includes('Audit Log')) {
     // The Audit Log screen's filters apply here too, so the file is the trail the
     // person was reading rather than the whole history.

@@ -22,6 +22,7 @@ const SHEET_NOTES: Record<ExportSheetName, string> = {
   COA: 'Certificates with their preparation, approval and issue trail.',
   'Dashboard Data': 'The counts behind the dashboard, scope-aware.',
   'Audit Log': 'Who changed what, and when. Managers and administrators only.',
+  'Monthly Performance': 'Monthly employee scorecard with TRFs, tests, accuracy and turnaround.',
 };
 
 /**

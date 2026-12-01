@@ -62,7 +62,7 @@ test('Analyst sees ARD data via TRFs but cannot edit them or see all TRFs', () =
   // An Analyst may save their own work as a file, but the export is scoped to
   // them and carries no Employees or Audit Log sheet.
   assert.equal(roleHasPermission('Analyst', 'reports.export'), true);
-  assert.deepEqual(sheetsFor('own', 'Analyst'), ['TRF Master', 'ARD Tracking', 'Analysis', 'Assignments', 'COA', 'Dashboard Data']);
+  assert.deepEqual(sheetsFor('own', 'Analyst'), ['TRF Master', 'ARD Tracking', 'Analysis', 'Assignments', 'COA', 'Dashboard Data', 'Monthly Performance']);
   assert.ok(!sheetsFor('own', 'Analyst').includes('Audit Log'));
   assert.ok(!sheetsFor('all', 'Analyst').includes('Employees'), 'a scoped export never widens by asking for everything');
 });

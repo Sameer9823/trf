@@ -153,6 +153,7 @@ If any deployment used older values, rotate them immediately. Update `apps/serve
 - The workload chart splits completed work into passed and failed using the shared outcome expression, so it matches the analysis list's Pass/Fail counts.
 - Cards and chart bars are links into the list that produced them, carrying the same filter: "Overdue" opens `?overdueOnly=true`, "Delayed tests" opens the analysis list filtered to delayed.
 - Colours carry meaning: blue is work in hand, amber is late, green is finished. An empty dashboard says what to do rather than showing a blank page.
+- **Monthly Performance Scorecard** (`GET /api/dashboard/monthly?month=YYYY-MM`): per-employee metrics for a selected month (TRFs submitted, analyses submitted, approved, rejected, accuracy, first-time-right, avg turnaround). Role-based: Analyst/Viewer/Formulation see only own row; AGM/Manager/Admin see all rows plus team totals. Rejections counted from `ard_test_assignment_history` (RESULT_REJECTED events), not current `review_status`. Month boundaries use server local time (India) at 23:59 on last day. "n/a" shown when denominator is 0. Exportable via `GET /api/reports/export.xlsx` with "Monthly Performance" sheet.
 
 ## Behaviour implemented in Phase 6
 - One certificate per TRF. Drafting is refused until every test is complete, and the TRF moves `Analysis Completed` -> `COA Pending` in the same transaction.

@@ -16,6 +16,7 @@ export const EXPORT_SHEETS = [
   'COA',
   'Dashboard Data',
   'Audit Log',
+  'Monthly Performance',
 ] as const;
 
 export type ExportSheetName = (typeof EXPORT_SHEETS)[number];
@@ -61,11 +62,12 @@ export function sheetsFor(scope: ExportScope, role?: Role): ExportSheetName[] {
     ? [...EXPORT_SHEETS]
     // A scoped caller (an Analyst) gets their own work only: no employee directory,
     // no audit log, and no other person's rows in any sheet.
-     : ['TRF Master', 'ARD Tracking', 'Analysis', 'Assignments', 'COA', 'Dashboard Data'];
+     : ['TRF Master', 'ARD Tracking', 'Analysis', 'Assignments', 'COA', 'Dashboard Data', 'Monthly Performance'];
   if (!role) return base;
   return base.filter((name) => {
     if (name === 'Employees') return roleHasPermission(role, 'employees.view');
     if (name === 'Audit Log') return roleHasPermission(role, 'audit.view');
+    if (name === 'Monthly Performance') return roleHasPermission(role, 'dashboard.view');
     return true;
   });
 }

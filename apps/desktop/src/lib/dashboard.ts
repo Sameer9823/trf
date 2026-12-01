@@ -1,4 +1,4 @@
-import type { DashboardPayload, DashboardResult } from '@trf/shared';
+import type { DashboardPayload, DashboardResult, MonthlyDashboardPayload, MonthlyDashboardResult } from '@trf/shared';
 import { MESSAGES } from '@trf/shared';
 import { messageOf } from './api';
 
@@ -8,6 +8,16 @@ import { messageOf } from './api';
  */
 export async function loadDashboard(): Promise<DashboardResult> {
   const res = await window.trf.request<DashboardPayload>({ method: 'GET', path: '/api/dashboard' });
+  if (!res.ok || !res.data) {
+    return { ok: false, message: messageOf(res.data, MESSAGES.SERVER_UNAVAILABLE) };
+  }
+  return { ok: true, data: res.data };
+}
+
+export async function loadMonthlyDashboard(month: string, employeeId?: number): Promise<MonthlyDashboardResult> {
+  const params = new URLSearchParams({ month });
+  if (employeeId) params.set('employeeId', String(employeeId));
+  const res = await window.trf.request<MonthlyDashboardPayload>({ method: 'GET', path: `/api/dashboard/monthly?${params.toString()}` });
   if (!res.ok || !res.data) {
     return { ok: false, message: messageOf(res.data, MESSAGES.SERVER_UNAVAILABLE) };
   }

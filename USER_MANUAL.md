@@ -86,6 +86,23 @@ Wait for the lock to expire, or ask an administrator to unlock the account under
 
 Everyone sees this. It shows charts and counts for TRFs, analysis results, assignments, COAs and audit activity. The figures are counted by the server for your role only, so the numbers always match the lists you can open.
 
+The Dashboard also includes a **Monthly Performance Scorecard** (available on the Dashboard page) that shows per-employee metrics for a selected month:
+- **TRFs Submitted** — number of TRFs the employee submitted in that month
+- **Analyses Submitted** — number of test analyses submitted
+- **Approved** — results approved by AGM (or Admin/GM) in the month
+- **Rejected** — results rejected (counted from the assignment history, not the current review status)
+- **Accuracy** — approved ÷ (approved + rejected) for results reviewed in the month; shows "n/a" when no results were reviewed
+- **First-Time-Right** — results approved without any prior rejection ÷ total submitted; shows "n/a" when no analyses submitted
+- **Avg Turnaround (days)** — average days from sample receipt to approval; shows "n/a" when no approvals
+
+**Role-based visibility:**
+- **Analyst, Viewer, Formulation**: see only their own row
+- **AGM, Manager, Admin**: see all employees' rows plus a **Team Totals** row at the bottom
+
+**Month boundaries** use the server's local time (India). The month ends at 23:59 on the last day. Results created at 23:59 on the last day belong to that month; results at 00:00 on the first day of the next month belong to the next month.
+
+**Export**: the Monthly Performance data is included in the Excel export from **Reports** under the sheet name **Monthly Performance**.
+
 ### TRF Management
 
 Everyone sees this. It is the list of all TRFs you are allowed to see. You can search, filter by status, priority, customer, product, department, employee or date range, show or hide columns, page through results, and export to Excel.
