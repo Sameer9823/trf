@@ -115,7 +115,7 @@ Ties share a rank (1, 2, 2, 4). Employees below the 3-result minimum show "n/a" 
 **Employee of the Month card** (visible to all roles with dashboard.view):
 Shows the name, designation and department of the top-ranked employee for the selected month. On the last day of each month it shows the current provisional leader labelled "Provisional". From the first request after the month ends, the winner is finalised and stored; the card keeps showing that winner until the last day of the following month when it switches to the new month. If no employee is eligible (fewer than 3 reviewed results), it shows "No Employee of the Month this month". Past winners are stored as snapshots (name, designation, department at decision time) so they never change even if the employee later changes role or department.
 
-**Excluded from ranking:** Employees with designations **COO, GM, AGM** are excluded from all Monthly Performance figures, the ranking, the Excel export and Employee of the Month. They review work and are not ranked. Inactive employees are also excluded.
+**Excluded from ranking:** Employees with designations **COO, GM, AGM, Assistant Manager, Manager** are excluded from all Monthly Performance figures, the ranking, the Excel export and Employee of the Month. They review work and are not ranked. Inactive employees are also excluded.
 
 **Role-based visibility:**
 - **Analyst, Viewer, Formulation**: see only their own row and their own rank as "Rank X of Y"

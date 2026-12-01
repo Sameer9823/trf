@@ -7,7 +7,7 @@ import type { ArdTestAssignmentStatus } from './trf.js';
  */
 
 /** Designations excluded from monthly performance ranking and Employee of the Month. */
-export const EXCLUDED_DESIGNATIONS = ['COO', 'GM', 'AGM'] as const;
+export const EXCLUDED_DESIGNATIONS = ['COO', 'GM', 'AGM', 'Assistant Manager', 'Manager'] as const;
 
 /** Minimum reviewed results (approved + rejected) in a month to be eligible for ranking. */
 export const MIN_REVIEWED_FOR_RANK = 3;

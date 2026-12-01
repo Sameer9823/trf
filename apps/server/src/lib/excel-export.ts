@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import type { EmployeeProfile, ExportFilterSet, ExportScope, ExportSheetName } from '@trf/shared';
-import { LIST_FIELD_ORDER, LIST_HIDDEN_FIELD_KEYS, listFieldLabel, bulletList, analystNameList } from '@trf/shared';
+import { LIST_FIELD_ORDER, LIST_HIDDEN_FIELD_KEYS, listFieldLabel, bulletList, analystNameList, EXCLUDED_DESIGNATIONS } from '@trf/shared';
 import { pool } from '../db.js';
 import { writeAudit } from './audit.js';
 import { OUTCOME_SQL } from './analysis-query.js';
@@ -776,7 +776,7 @@ export async function buildExportWorkbook(
         FROM employees e
         LEFT JOIN departments d ON d.id = e.department_id
         WHERE e.is_active = TRUE
-          AND e.designation NOT IN ('COO', 'GM', 'AGM')
+          AND e.designation NOT IN (${EXCLUDED_DESIGNATIONS.map((_, i) => `$${i + 10}`).join(', ')})
       ),
       trfs_created_cte AS (
         SELECT t.created_by AS emp_id, count(*)::int AS cnt
@@ -966,7 +966,7 @@ export async function buildExportWorkbook(
         CASE WHEN rank IS NULL THEN 1 ELSE 0 END,
         rank ASC NULLS LAST,
         employee_name ASC
-    `, [monthStart, monthEnd, monthStart, monthEnd, monthEnd, ...where.params]);
+    `, [monthStart, monthEnd, monthStart, monthEnd, monthEnd, ...EXCLUDED_DESIGNATIONS, ...where.params]);
 
     const dataRows = rows.map((r) => ({
       employeeName: r.employee_name,

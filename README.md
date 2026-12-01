@@ -159,7 +159,7 @@ If any deployment used older values, rotate them immediately. Update `apps/serve
   - Month boundaries use half-open intervals in India time (Asia/Kolkata): `(date AT TIME ZONE 'Asia/Kolkata') >= month_start AND < next_month_start`.
   - "n/a" shown when denominator is 0 (accuracy, first-time-right, turnaround).
   - **Ranking**: employees with at least 3 reviewed results (approved + rejected) are ranked by accuracy % (high to low), then first-time-right %, then tests approved, then avg turnaround (fewer days is better), then name. Ties share rank (1, 2, 2, 4). Below minimum shows "n/a" and appears at bottom. Table sorted by rank by default; all columns sortable.
-  - **Excluded designations**: COO, GM, AGM are excluded from all Monthly Performance figures, ranking, Excel export and Employee of the Month. Inactive employees also excluded.
+  - **Excluded designations**: COO, GM, AGM, Assistant Manager, Manager are excluded from all Monthly Performance figures, ranking, Excel export and Employee of the Month. Inactive employees also excluded.
   - Exportable via `GET /api/reports/export.xlsx` with "Monthly Performance" sheet (includes Rank column, Designation, Department).
 - **Employee of the Month** (`GET /api/dashboard/employee-of-month?month=YYYY-MM`): visible to all roles with `dashboard.view`.
   - On the last day of each month, shows the current top-ranked employee as "Provisional".
