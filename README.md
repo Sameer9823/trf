@@ -153,7 +153,21 @@ If any deployment used older values, rotate them immediately. Update `apps/serve
 - The workload chart splits completed work into passed and failed using the shared outcome expression, so it matches the analysis list's Pass/Fail counts.
 - Cards and chart bars are links into the list that produced them, carrying the same filter: "Overdue" opens `?overdueOnly=true`, "Delayed tests" opens the analysis list filtered to delayed.
 - Colours carry meaning: blue is work in hand, amber is late, green is finished. An empty dashboard says what to do rather than showing a blank page.
-- **Monthly Performance Scorecard** (`GET /api/dashboard/monthly?month=YYYY-MM`): per-employee metrics for a selected month (TRFs submitted, analyses submitted, approved, rejected, accuracy, first-time-right, avg turnaround). Role-based: Analyst/Viewer/Formulation see only own row; AGM/Manager/Admin see all rows plus team totals. Rejections counted from `ard_test_assignment_history` (RESULT_REJECTED events), not current `review_status`. Month boundaries use server local time (India) at 23:59 on last day. "n/a" shown when denominator is 0. Exportable via `GET /api/reports/export.xlsx` with "Monthly Performance" sheet.
+- **Monthly Performance Scorecard** (`GET /api/dashboard/monthly?month=YYYY-MM[&employeeId=n]`): per-employee metrics for a selected month (TRFs created, worked on, completed; tests assigned, submitted, approved, rejected, retests; open/overdue at month end; accuracy, first-time-right, outcomes, avg turnaround).
+  - Role-based: Analyst/Viewer/Formulation see only own row with their rank as "Rank X of Y"; AGM/Manager/Admin see all rows plus team totals with a Rank column.
+  - Rejections counted from `ard_test_assignment_history` (RESULT_REJECTED events), not current `review_status`.
+  - Month boundaries use half-open intervals in India time (Asia/Kolkata): `(date AT TIME ZONE 'Asia/Kolkata') >= month_start AND < next_month_start`.
+  - "n/a" shown when denominator is 0 (accuracy, first-time-right, turnaround).
+  - **Ranking**: employees with at least 3 reviewed results (approved + rejected) are ranked by accuracy % (high to low), then first-time-right %, then tests approved, then avg turnaround (fewer days is better), then name. Ties share rank (1, 2, 2, 4). Below minimum shows "n/a" and appears at bottom. Table sorted by rank by default; all columns sortable.
+  - **Excluded designations**: COO, GM, AGM are excluded from all Monthly Performance figures, ranking, Excel export and Employee of the Month. Inactive employees also excluded.
+  - Exportable via `GET /api/reports/export.xlsx` with "Monthly Performance" sheet (includes Rank column, Designation, Department).
+- **Employee of the Month** (`GET /api/dashboard/employee-of-month?month=YYYY-MM`): visible to all roles with `dashboard.view`.
+  - On the last day of each month, shows the current top-ranked employee as "Provisional".
+  - From the first request after the month ends, the winner is finalised and stored in `employee_of_month` table (lazy, no scheduled job).
+  - Card keeps showing the stored winner until the last day of the following month.
+  - Past winners are snapshots (name, designation, department at decision time) - never change even if employee later changes role/department.
+  - If no employee eligible (fewer than 3 reviewed results), shows "No Employee of the Month this month".
+  - Tie-break: ranking order above, then earlier employee code. Only one winner shown.
 
 ## Behaviour implemented in Phase 6
 - One certificate per TRF. Drafting is refused until every test is complete, and the TRF moves `Analysis Completed` -> `COA Pending` in the same transaction.

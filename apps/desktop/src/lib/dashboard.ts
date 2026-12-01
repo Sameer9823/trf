@@ -1,4 +1,4 @@
-import type { DashboardPayload, DashboardResult, MonthlyDashboardPayload, MonthlyDashboardResult } from '@trf/shared';
+import type { DashboardPayload, DashboardResult, MonthlyDashboardPayload, MonthlyDashboardResult, EmployeeOfMonth, EmployeeOfMonthResult } from '@trf/shared';
 import { MESSAGES } from '@trf/shared';
 import { messageOf } from './api';
 
@@ -27,6 +27,21 @@ export async function loadMonthlyDashboard(month: string, employeeId?: number): 
     return { ok: false, message: 'Invalid monthly performance response from server.' };
   }
   return { ok: true, data: payload };
+}
+
+export async function loadEmployeeOfMonth(month?: string): Promise<EmployeeOfMonthResult> {
+  const params = new URLSearchParams();
+  if (month) params.set('month', month);
+  const res = await window.trf.request<EmployeeOfMonth>({ method: 'GET', path: `/api/dashboard/employee-of-month?${params.toString()}` });
+  if (!res.ok || !res.data) {
+    return { ok: false, message: messageOf(res.data, MESSAGES.SERVER_UNAVAILABLE) };
+  }
+  // Server returns { ok: true, data: EmployeeOfMonth }
+  const result = res.data as unknown as { ok: true; data: EmployeeOfMonth } | { ok: false; message: string };
+  if (!result.ok) {
+    return { ok: false, message: result.message };
+  }
+  return { ok: true, data: result.data };
 }
 
 /** The list URL a card opens, using the same query shape the list endpoint reads. */

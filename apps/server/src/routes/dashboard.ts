@@ -3,8 +3,9 @@ import { z } from 'zod';
 import type {
   AnalystResultRow, ArdTestAssignmentStatus, DashboardPayload, EmployeeProfile, StatusSlice, TrfEmployeeRow,
   MonthlyDashboardPayload, MonthlyEmployeeRow, MonthlyTeamTotals,
+  EmployeeOfMonth,
 } from '@trf/shared';
-import { ARD_TEST_ASSIGNMENT_STATUSES, ArdWorkflowStatus, COA_STATUSES, roleHasPermission } from '@trf/shared';
+import { ARD_TEST_ASSIGNMENT_STATUSES, ArdWorkflowStatus, COA_STATUSES, roleHasPermission, EXCLUDED_DESIGNATIONS, MIN_REVIEWED_FOR_RANK } from '@trf/shared';
 import { pool } from '../db.js';
 import { today as todayLocal } from '../lib/dates.js';
 import { OVERDUE_SQL } from '../lib/trf-query.js';
@@ -200,6 +201,7 @@ dashboardRouter.get('/', requirePermission('dashboard.view'), async (req, res, n
  * Counts every figure in SQL for the given month (YYYY-MM).
  * Roles with trf.viewAll (AGM, Manager, Admin) see all active employees + team totals.
  * Other roles see only their own row; passing another employeeId returns 403.
+ * Excludes employees with designations COO, GM, AGM from all figures and ranking.
  */
 dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req, res, next) => {
   const employee = currentEmployee(req);
@@ -250,26 +252,39 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
     const empFilter = targetEmployeeId ? `AND e.id = $1` : '';
     const empParams = targetEmployeeId ? [targetEmployeeId] : [];
 
-    // Get active employees in scope (for canViewAll: all active; for scoped: just the one)
-    const employeesResult = await pool.query<{ id: number; full_name: string }>(
-      `SELECT id, full_name FROM employees WHERE is_active = TRUE ${empFilter} ORDER BY full_name ASC`,
-      empParams);
+    // Get active employees in scope, EXCLUDING senior designations (COO, GM, AGM)
+    // Also exclude inactive employees as before
+    const excludedDesignations = EXCLUDED_DESIGNATIONS.map((d, i) => `$${empParams.length + i + 1}`).join(', ');
+    const designationsParams = [...EXCLUDED_DESIGNATIONS];
+    const employeesResult = await pool.query<{ id: number; full_name: string; designation: string; department_name: string }>(
+      `SELECT e.id, e.full_name, e.designation, d.name AS department_name
+       FROM employees e
+       LEFT JOIN departments d ON d.id = e.department_id
+       WHERE e.is_active = TRUE
+         AND e.designation NOT IN (${excludedDesignations})
+         ${empFilter}
+       ORDER BY e.full_name ASC`,
+      [...designationsParams, ...empParams]);
 
     const employees = employeesResult.rows;
 
     // Single comprehensive query: compute all metrics per analyst in one pass
     // Uses half-open month ranges in India time: [month_start, next_month_start)
     // Returns one row per employee even when they have no activity (LEFT JOIN on employees)
+    // Also computes ranking metrics: accuracy, first-time-right, turnaround
     const monthParams = [
       monthStartIndia,      // $1 month start (India date)
       nextMonthStartIndia,  // $2 next month start (India date)
-      ...empParams,         // $3... employee filter (if scoped)
+      ...designationsParams, // excluded designations
+      ...empParams,         // employee filter (if scoped)
     ];
-    const monthScopeSql = targetEmployeeId ? `AND e.id = $3` : '';
+    const monthScopeSql = targetEmployeeId ? `AND e.id = $${3 + EXCLUDED_DESIGNATIONS.length}` : '';
 
     const result = await pool.query<{
       employee_id: number;
       employee_name: string;
+      designation: string;
+      department_name: string;
       trfs_created: string;
       trfs_worked_on: string;
       trfs_completed: string;
@@ -286,14 +301,20 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
       outcome_fail: string;
       outcome_na: string;
       avg_turnaround_days: string | null;
+      reviewed_total: string; // approved + rejected for ranking eligibility
+      employee_code: string;
+      rank: number | null;
     }>(`
       WITH
-      -- Base: active employees in scope
+      -- Base: active employees in scope, excluding senior designations
       base_employees AS (
-        SELECT id AS employee_id, full_name AS employee_name
-        FROM employees
-        WHERE is_active = TRUE
-        ${monthScopeSql}
+        SELECT e.id AS employee_id, e.full_name AS employee_name, e.designation, e.employee_code,
+               COALESCE(d.name, '') AS department_name
+        FROM employees e
+        LEFT JOIN departments d ON d.id = e.department_id
+        WHERE e.is_active = TRUE
+          AND e.designation NOT IN (${EXCLUDED_DESIGNATIONS.map((_, i) => `$${i + 3}`).join(', ')})
+          ${monthScopeSql}
       ),
       -- TRFs created by employee in the month (trf_date is DATE, cast to India TZ for month boundary)
       trfs_created_cte AS (
@@ -432,51 +453,106 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
         WHERE ata.assigned_at < $2::timestamptz
           AND ata.status NOT IN ('Completed', 'Cancelled')
         GROUP BY ataa.analyst_id
+      ),
+      -- Combined metrics with ranking fields
+      combined AS (
+        SELECT
+          e.employee_id,
+          e.employee_name,
+          e.designation,
+          e.department_name,
+          e.employee_code,
+          COALESCE(tc.cnt, 0) AS trfs_created,
+          COALESCE(tw.cnt, 0) AS trfs_worked_on,
+          COALESCE(tcomp.cnt, 0) AS trfs_completed,
+          COALESCE(a.assigned_cnt, 0) AS tests_assigned,
+          COALESCE(a.submitted_cnt, 0) AS tests_submitted,
+          COALESCE(a.approved_cnt, 0) AS tests_approved,
+          COALESCE(rj.cnt, 0) AS tests_rejected,
+          COALESCE(rt.cnt, 0) AS tests_retests,
+          COALESCE(o.open_cnt, 0) AS tests_open_at_month_end,
+          COALESCE(o.overdue_cnt, 0) AS tests_overdue_at_month_end,
+          COALESCE(a.outcome_pass, 0) AS outcome_pass,
+          COALESCE(a.outcome_fail, 0) AS outcome_fail,
+          COALESCE(a.outcome_na, 0) AS outcome_na,
+          a.avg_turnaround AS avg_turnaround_days,
+          -- Accuracy: approved / (approved + rejected) for results reviewed in the month
+          CASE
+            WHEN ad.approved_cnt + ad.rejected_cnt = 0 THEN NULL
+            ELSE round(100.0 * ad.approved_cnt / (ad.approved_cnt + ad.rejected_cnt), 1)
+          END AS accuracy_pct,
+          -- First-time-right: approved without earlier rejection / total approved in the month
+          CASE
+            WHEN fd.cnt = 0 THEN NULL
+            ELSE round(100.0 * COALESCE(fn.cnt, 0) / fd.cnt, 1)
+          END AS first_time_right_pct,
+          -- Total reviewed (approved + rejected) for ranking eligibility
+          (COALESCE(ad.approved_cnt, 0) + COALESCE(ad.rejected_cnt, 0)) AS reviewed_total
+        FROM base_employees e
+        LEFT JOIN trfs_created_cte tc ON tc.analyst_id = e.employee_id
+        LEFT JOIN trfs_worked_cte tw ON tw.analyst_id = e.employee_id
+        LEFT JOIN trfs_completed_cte tcomp ON tcomp.analyst_id = e.employee_id
+        LEFT JOIN assignments_cte a ON a.analyst_id = e.employee_id
+        LEFT JOIN rejections_cte rj ON rj.analyst_id = e.employee_id
+        LEFT JOIN retests_cte rt ON rt.analyst_id = e.employee_id
+        LEFT JOIN ftr_numerator_cte fn ON fn.analyst_id = e.employee_id
+        LEFT JOIN ftr_denominator_cte fd ON fd.analyst_id = e.employee_id
+        LEFT JOIN accuracy_denominator_cte ad ON ad.analyst_id = e.employee_id
+        LEFT JOIN open_at_end_cte o ON o.analyst_id = e.employee_id
+      ),
+      -- Rank eligible employees (reviewed_total >= MIN_REVIEWED_FOR_RANK)
+      ranked AS (
+        SELECT *,
+               CASE
+                 WHEN reviewed_total >= ${MIN_REVIEWED_FOR_RANK}
+                 THEN RANK() OVER (
+                   ORDER BY
+                     accuracy_pct DESC NULLS LAST,
+                     first_time_right_pct DESC NULLS LAST,
+                     tests_approved DESC,
+                     avg_turnaround_days ASC NULLS LAST,
+                     employee_name ASC
+                 )
+                 ELSE NULL
+               END AS rank
+        FROM combined
       )
       SELECT
-        e.employee_id,
-        e.employee_name,
-        COALESCE(tc.cnt, 0)::text AS trfs_created,
-        COALESCE(tw.cnt, 0)::text AS trfs_worked_on,
-        COALESCE(tcomp.cnt, 0)::text AS trfs_completed,
-        COALESCE(a.assigned_cnt, 0)::text AS tests_assigned,
-        COALESCE(a.submitted_cnt, 0)::text AS tests_submitted,
-        COALESCE(a.approved_cnt, 0)::text AS tests_approved,
-        COALESCE(rj.cnt, 0)::text AS tests_rejected,
-        COALESCE(rt.cnt, 0)::text AS tests_retests,
-        COALESCE(o.open_cnt, 0)::text AS tests_open_at_month_end,
-        COALESCE(o.overdue_cnt, 0)::text AS tests_overdue_at_month_end,
-        -- Accuracy: approved / (approved + rejected) for results reviewed in the month
-        CASE
-          WHEN ad.approved_cnt + ad.rejected_cnt = 0 THEN NULL
-          ELSE round(100.0 * ad.approved_cnt / (ad.approved_cnt + ad.rejected_cnt), 1)
-        END::text AS accuracy_pct,
-        -- First-time-right: approved without earlier rejection / total approved in the month
-        CASE
-          WHEN fd.cnt = 0 THEN NULL
-          ELSE round(100.0 * COALESCE(fn.cnt, 0) / fd.cnt, 1)
-        END::text AS first_time_right_pct,
-        COALESCE(a.outcome_pass, 0)::text AS outcome_pass,
-        COALESCE(a.outcome_fail, 0)::text AS outcome_fail,
-        COALESCE(a.outcome_na, 0)::text AS outcome_na,
-        a.avg_turnaround::text AS avg_turnaround_days
-      FROM base_employees e
-      LEFT JOIN trfs_created_cte tc ON tc.analyst_id = e.employee_id
-      LEFT JOIN trfs_worked_cte tw ON tw.analyst_id = e.employee_id
-      LEFT JOIN trfs_completed_cte tcomp ON tcomp.analyst_id = e.employee_id
-      LEFT JOIN assignments_cte a ON a.analyst_id = e.employee_id
-      LEFT JOIN rejections_cte rj ON rj.analyst_id = e.employee_id
-      LEFT JOIN retests_cte rt ON rt.analyst_id = e.employee_id
-      LEFT JOIN ftr_numerator_cte fn ON fn.analyst_id = e.employee_id
-      LEFT JOIN ftr_denominator_cte fd ON fd.analyst_id = e.employee_id
-      LEFT JOIN accuracy_denominator_cte ad ON ad.analyst_id = e.employee_id
-      LEFT JOIN open_at_end_cte o ON o.analyst_id = e.employee_id
-      ORDER BY e.employee_name ASC
+        employee_id,
+        employee_name,
+        designation,
+        department_name,
+        employee_code,
+        trfs_created::text,
+        trfs_worked_on::text,
+        trfs_completed::text,
+        tests_assigned::text,
+        tests_submitted::text,
+        tests_approved::text,
+        tests_rejected::text,
+        tests_retests::text,
+        tests_open_at_month_end::text,
+        tests_overdue_at_month_end::text,
+        accuracy_pct::text,
+        first_time_right_pct::text,
+        outcome_pass::text,
+        outcome_fail::text,
+        outcome_na::text,
+        avg_turnaround_days::text,
+        reviewed_total::text,
+        rank
+      FROM ranked
+      ORDER BY
+        CASE WHEN rank IS NULL THEN 1 ELSE 0 END,
+        rank ASC NULLS LAST,
+        employee_name ASC
     `, monthParams);
 
     const employeeRows: MonthlyEmployeeRow[] = result.rows.map((row) => ({
       employeeId: row.employee_id,
       employeeName: row.employee_name,
+      designation: row.designation,
+      department: row.department_name,
       trfsCreated: Number(row.trfs_created),
       trfsWorkedOn: Number(row.trfs_worked_on),
       trfsCompleted: Number(row.trfs_completed),
@@ -494,6 +570,8 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
       outcomeNotSpecified: 0, // ARD results don't have "Not Specified" - outcome is stored as Pass/Fail/NA
       outcomeNa: Number(row.outcome_na),
       avgTurnaroundDays: row.avg_turnaround_days !== null ? Number(row.avg_turnaround_days) : null,
+      rank: row.rank !== null ? Number(row.rank) : null,
+      totalRanked: result.rows.filter(r => r.rank !== null).length,
     }));
 
     // Compute team totals (only for canViewAll)
@@ -548,6 +626,259 @@ dashboardRouter.get('/monthly', requirePermission('dashboard.view'), async (req,
     };
 
     res.json(payload);
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * Employee of the Month endpoint.
+ * Returns the top-ranked employee for a given month.
+ * If the month is still running, shows provisional winner.
+ * If month has ended and no winner stored yet, computes and stores the winner lazily.
+ * Visible to all roles with dashboard.view permission.
+ */
+dashboardRouter.get('/employee-of-month', requirePermission('dashboard.view'), async (req, res, next) => {
+  const employee = currentEmployee(req);
+  try {
+    // Validate query parameters - optional month, defaults to current month
+    const queryResult = monthQuerySchema.safeParse(req.query);
+    if (!queryResult.success) {
+      return res.status(400).json({ error: { message: queryResult.error.issues[0].message } });
+    }
+
+    const { month: monthParam } = queryResult.data;
+
+    // Resolve the target month (defaults to current month in server local time)
+    const now = new Date();
+    const targetMonth = monthParam ?? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const [yearStr, monthStr] = targetMonth.split('-');
+    const year = Number(yearStr);
+    const month = Number(monthStr);
+
+    // Reject future months
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth() + 1;
+    if (year > currentYear || (year === currentYear && month > currentMonth)) {
+      return res.status(400).json({ error: { message: 'Cannot view future months.' } });
+    }
+
+    // Month boundaries in India time
+    const monthStartIndia = `${year}-${String(month).padStart(2, '0')}-01`;
+    const nextMonthStartIndia = month === 12
+      ? `${year + 1}-01-01`
+      : `${year}-${String(month + 1).padStart(2, '0')}-01`;
+
+    // Has the month ended? (server local date > month last day)
+    const todayStr = todayLocal();
+    const lastDay = new Date(year, month, 0).getDate();
+    const monthEnded = todayStr > `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+
+    // Check if we already have a stored winner for this month
+    const storedResult = await pool.query<{
+      month: string;
+      employee_id: number;
+      employee_name: string;
+      designation: string;
+      department: string;
+      decided_at: string;
+    }>(
+      `SELECT month, employee_id, employee_name, designation, department, decided_at
+       FROM employee_of_month
+       WHERE month = $1`,
+      [targetMonth]);
+
+    if (storedResult.rows.length > 0) {
+      // Winner already stored - return it as final
+      const row = storedResult.rows[0];
+      const payload: EmployeeOfMonth = {
+        month: row.month,
+        employeeName: row.employee_name,
+        designation: row.designation,
+        department: row.department,
+        provisional: false,
+        noEligibleEmployee: row.employee_id === 0,
+      };
+      return res.json({ ok: true, data: payload });
+    }
+
+    // No stored winner yet - compute provisional or final
+    const isLastDayOfMonth = todayStr === `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+
+    // Compute rankings for this month using the same logic as monthly endpoint
+    const monthParams = [
+      monthStartIndia,
+      nextMonthStartIndia,
+    ];
+
+    const rankingResult = await pool.query<{
+      employee_id: number;
+      employee_name: string;
+      designation: string;
+      department_name: string;
+      employee_code: string;
+      reviewed_total: number;
+      rank: number | null;
+    }>(`
+      WITH
+      base_employees AS (
+        SELECT e.id AS employee_id, e.full_name AS employee_name, e.designation, e.employee_code,
+               COALESCE(d.name, '') AS department_name
+        FROM employees e
+        LEFT JOIN departments d ON d.id = e.department_id
+        WHERE e.is_active = TRUE
+          AND e.designation NOT IN (${EXCLUDED_DESIGNATIONS.map((_, i) => `$${i + 3}`).join(', ')})
+      ),
+      assignments_cte AS (
+        SELECT ataa.analyst_id,
+               count(*) FILTER (WHERE r.review_status = 'Approved'
+                                    AND r.reviewed_at >= $1::timestamptz
+                                    AND r.reviewed_at < $2::timestamptz)::int AS approved_cnt,
+               count(DISTINCT rej.assignment_id)::int AS rejected_cnt
+        FROM ard_test_assignments ata
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        LEFT JOIN ard_assignment_results r ON r.assignment_id = ata.id
+        LEFT JOIN (
+          SELECT DISTINCT ath.assignment_id
+          FROM ard_test_assignment_history ath
+          WHERE ath.action = 'RESULT_REJECTED'
+            AND ath.changed_at >= $1::timestamptz
+            AND ath.changed_at < $2::timestamptz
+        ) rej ON rej.assignment_id = ata.id
+        WHERE ata.assigned_at >= $1::timestamptz
+          AND ata.assigned_at < $2::timestamptz
+          AND ata.status <> 'Cancelled'
+        GROUP BY ataa.analyst_id
+      ),
+      ftr_numerator_cte AS (
+        SELECT ataa.analyst_id, count(*)::int AS cnt
+        FROM ard_assignment_results r
+        JOIN ard_test_assignments ata ON ata.id = r.assignment_id
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE r.review_status = 'Approved'
+          AND r.reviewed_at >= $1::timestamptz
+          AND r.reviewed_at < $2::timestamptz
+          AND NOT EXISTS (
+            SELECT 1 FROM ard_test_assignment_history ath
+            WHERE ath.assignment_id = r.assignment_id
+              AND ath.action = 'RESULT_REJECTED'
+              AND ath.changed_at < r.reviewed_at
+          )
+        GROUP BY ataa.analyst_id
+      ),
+      ftr_denominator_cte AS (
+        SELECT ataa.analyst_id, count(*)::int AS cnt
+        FROM ard_assignment_results r
+        JOIN ard_test_assignments ata ON ata.id = r.assignment_id
+        JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+        WHERE r.review_status = 'Approved'
+          AND r.reviewed_at >= $1::timestamptz
+          AND r.reviewed_at < $2::timestamptz
+        GROUP BY ataa.analyst_id
+      ),
+      combined AS (
+        SELECT
+          e.employee_id,
+          e.employee_name,
+          e.designation,
+          e.department_name,
+          e.employee_code,
+          COALESCE(ad.approved_cnt, 0) + COALESCE(ad.rejected_cnt, 0) AS reviewed_total,
+          CASE
+            WHEN COALESCE(ad.approved_cnt, 0) + COALESCE(ad.rejected_cnt, 0) = 0 THEN NULL
+            ELSE round(100.0 * COALESCE(ad.approved_cnt, 0) / (COALESCE(ad.approved_cnt, 0) + COALESCE(ad.rejected_cnt, 0)), 1)
+          END AS accuracy_pct,
+          CASE
+            WHEN fd.cnt = 0 THEN NULL
+            ELSE round(100.0 * COALESCE(fn.cnt, 0) / fd.cnt, 1)
+          END AS first_time_right_pct,
+          COALESCE(ad.approved_cnt, 0) AS tests_approved,
+          COALESCE(a.avg_turnaround, NULL) AS avg_turnaround_days
+        FROM base_employees e
+        LEFT JOIN assignments_cte ad ON ad.analyst_id = e.employee_id
+        LEFT JOIN ftr_numerator_cte fn ON fn.analyst_id = e.employee_id
+        LEFT JOIN ftr_denominator_cte fd ON fd.analyst_id = e.employee_id
+        LEFT JOIN (
+          SELECT ataa.analyst_id,
+                 avg(EXTRACT(EPOCH FROM (r.submitted_at - ata.assigned_at)) / 86400)::numeric(10,2) AS avg_turnaround
+          FROM ard_test_assignments ata
+          JOIN ard_test_assignment_analysts ataa ON ataa.assignment_id = ata.id
+          LEFT JOIN ard_assignment_results r ON r.assignment_id = ata.id
+          WHERE ata.assigned_at >= $1::timestamptz
+            AND ata.assigned_at < $2::timestamptz
+            AND ata.status <> 'Cancelled'
+            AND r.submitted_at IS NOT NULL
+          GROUP BY ataa.analyst_id
+        ) a ON a.analyst_id = e.employee_id
+      ),
+      ranked AS (
+        SELECT *,
+               CASE
+                 WHEN reviewed_total >= ${MIN_REVIEWED_FOR_RANK}
+                 THEN RANK() OVER (
+                   ORDER BY
+                     accuracy_pct DESC NULLS LAST,
+                     first_time_right_pct DESC NULLS LAST,
+                     tests_approved DESC,
+                     avg_turnaround_days ASC NULLS LAST,
+                     employee_name ASC
+                 )
+                 ELSE NULL
+               END AS rank
+        FROM combined
+      )
+      SELECT employee_id, employee_name, designation, department_name, employee_code, reviewed_total, rank
+      FROM ranked
+      WHERE rank IS NOT NULL
+      ORDER BY rank ASC, employee_code ASC
+      LIMIT 1
+    `, [...monthParams, ...EXCLUDED_DESIGNATIONS]);
+
+    let payload: EmployeeOfMonth;
+
+    if (rankingResult.rows.length === 0) {
+      // No eligible employee
+      payload = {
+        month: targetMonth,
+        employeeName: '',
+        designation: '',
+        department: '',
+        provisional: !monthEnded, // provisional if month still running
+        noEligibleEmployee: true,
+      };
+    } else {
+      const winner = rankingResult.rows[0];
+      payload = {
+        month: targetMonth,
+        employeeName: winner.employee_name,
+        designation: winner.designation,
+        department: winner.department_name,
+        provisional: !monthEnded,
+        noEligibleEmployee: false,
+      };
+    }
+
+    // If month has ended and no stored winner yet, store the result lazily
+    if (monthEnded && storedResult.rows.length === 0) {
+      const decidedAt = new Date().toISOString();
+      if (rankingResult.rows.length > 0) {
+        const winner = rankingResult.rows[0];
+        await pool.query(
+          `INSERT INTO employee_of_month (month, employee_id, employee_name, designation, department, decided_at)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (month) DO NOTHING`,
+          [targetMonth, winner.employee_id, winner.employee_name, winner.designation, winner.department_name, decidedAt]);
+      } else {
+        // Store "no eligible employee" result
+        await pool.query(
+          `INSERT INTO employee_of_month (month, employee_id, employee_name, designation, department, decided_at)
+           VALUES ($1, 0, '', '', '', $2)
+           ON CONFLICT (month) DO NOTHING`,
+          [targetMonth, decidedAt]);
+      }
+    }
+
+    res.json({ ok: true, data: payload });
   } catch (err) {
     next(err);
   }

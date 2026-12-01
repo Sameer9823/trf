@@ -7,12 +7,13 @@ import type {
   MonthlyEmployeeRow,
   MonthlyTeamTotals,
   StatusSlice,
+  EmployeeOfMonth,
 } from '@trf/shared';
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, ResponsiveContainer,
   Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { cardLink, loadDashboard, loadMonthlyDashboard } from '../lib/dashboard';
+import { cardLink, loadDashboard, loadMonthlyDashboard, loadEmployeeOfMonth } from '../lib/dashboard';
 import { useAuth } from '../lib/auth';
 import { useServerStatus } from '../lib/server-status';
 import { OfflineNotice } from '../components/OfflineNotice';
@@ -44,6 +45,11 @@ export function Dashboard() {
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   });
 
+  // Employee of Month state
+  const [eomData, setEomData] = useState<EmployeeOfMonth | null>(null);
+  const [eomLoading, setEomLoading] = useState(false);
+  const [eomError, setEomError] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     const res = await loadDashboard();
@@ -63,6 +69,15 @@ export function Dashboard() {
     setMonthlyData(res.data);
   }, [employee, can]);
 
+  const loadEom = useCallback(async (month?: string) => {
+    setEomLoading(true);
+    setEomError(null);
+    const res = await loadEmployeeOfMonth(month);
+    setEomLoading(false);
+    if (!res.ok) { setEomError(res.message); setEomData(null); return; }
+    setEomData(res.data);
+  }, []);
+
   useEffect(() => {
     if (state === 'offline') { setLoading(false); return; }
     void load();
@@ -78,6 +93,11 @@ export function Dashboard() {
   useEffect(() => {
     void loadMonthly(selectedMonth);
   }, [selectedMonth, loadMonthly]);
+
+  // Load Employee of Month when month changes or on initial load
+  useEffect(() => {
+    void loadEom(selectedMonth);
+  }, [selectedMonth, loadEom]);
 
   const prefersReduced = useMemo(
     () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
@@ -268,6 +288,42 @@ export function Dashboard() {
           </section>
         )}
 
+        {/* Employee of the Month Card */}
+        {eomData && (
+          <ErrorBoundary fallback={<div className="panel-error">Employee of the Month unavailable — <button className="btn btn--ghost" onClick={() => loadEom(selectedMonth)}>Retry</button></div>}>
+            <Panel title={eomData.provisional ? 'Employee of the Month (Provisional)' : 'Employee of the Month'}>
+              <div className="eom-card">
+                {eomData.noEligibleEmployee ? (
+                  <div className="eom-card__empty">
+                    <p>No Employee of the Month this month</p>
+                    <span className="eom-card__note">No eligible employees met the minimum of 3 reviewed results.</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="eom-card__avatar" aria-hidden="true">
+                      {eomData.employeeName.charAt(0).toUpperCase()}
+                    </div>
+                    <div className="eom-card__info">
+                      <p className="eom-card__name">{eomData.employeeName}</p>
+                      <p className="eom-card__details">
+                        {eomData.designation} · {eomData.department}
+                      </p>
+                      <p className="eom-card__month">
+                        {eomData.provisional
+                          ? `Provisional leader for ${monthLabel}`
+                          : `Winner for ${monthLabel}`}
+                      </p>
+                    </div>
+                    {eomData.provisional && (
+                      <span className="eom-card__badge badge--warn">Provisional</span>
+                    )}
+                  </>
+                )}
+              </div>
+            </Panel>
+          </ErrorBoundary>
+        )}
+
         <div className="dash-grid">
           <ErrorBoundary fallback={<div className="panel-error">Chart unavailable — <button className="btn btn--ghost" onClick={() => setNonce((n) => n + 1)}>Retry</button></div>}>
             <Panel title="TRFs received, last 12 months">
@@ -366,7 +422,7 @@ export function Dashboard() {
                       aria-valuemin={0}
                       aria-valuemax={row.total}
                       aria-valuenow={row.completed}
-                      aria-label={`${row.employeeName}: ${row.completed} of {row.total} TRFs completed`}
+                      aria-label={`${row.employeeName}: ${row.completed} of ${row.total} TRFs completed`}
                     >
                       <span className="emp-progress__fill" style={{ transform: `scaleX(${row.total > 0 ? row.completed / row.total : 0})` }} />
                     </span>
@@ -489,6 +545,16 @@ function MonthlyPerformanceTiles({ employee, monthEnded }: { employee: MonthlyEm
     },
   ];
 
+  // Add rank tile for scoped users
+  if (employee.rank !== null && employee.totalRanked !== null) {
+    tiles.push({
+      label: 'Rank',
+      value: `Rank ${employee.rank} of ${employee.totalRanked}`,
+      tone: 'info',
+      hint: 'Your rank among eligible employees this month',
+    });
+  }
+
   return (
     <div className="monthly-perf-tiles">
       {tiles.map((tile) => (
@@ -515,6 +581,8 @@ function MonthlyPerformanceTable({
 
   const columns: { key: keyof MonthlyEmployeeRow; label: string; format?: (v: unknown) => string }[] = [
     { key: 'employeeName', label: 'Employee' },
+    { key: 'designation', label: 'Designation' },
+    { key: 'department', label: 'Department' },
     { key: 'trfsCreated', label: 'TRFs Created' },
     { key: 'trfsWorkedOn', label: 'TRFs Worked On' },
     { key: 'trfsCompleted', label: 'TRFs Completed' },
@@ -532,11 +600,12 @@ function MonthlyPerformanceTable({
     { key: 'outcomeNotSpecified', label: 'Not Specified' },
     { key: 'outcomeNa', label: 'NA' },
     { key: 'avgTurnaroundDays', label: 'Avg Turnaround (days)', format: (v) => v !== null ? (v as number).toFixed(1) : 'n/a' },
+    { key: 'rank', label: 'Rank', format: (v) => v !== null ? `#${v}` : 'n/a' },
   ];
 
   const allRows = [...employees];
   if (teamTotals) {
-    allRows.push({ ...teamTotals, employeeId: -1, employeeName: 'TOTAL' } as MonthlyEmployeeRow);
+    allRows.push({ ...teamTotals, employeeId: -1, employeeName: 'TOTAL', designation: '', department: '', rank: null, totalRanked: null } as MonthlyEmployeeRow);
   }
 
   return (

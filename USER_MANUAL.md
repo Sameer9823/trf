@@ -87,19 +87,41 @@ Wait for the lock to expire, or ask an administrator to unlock the account under
 Everyone sees this. It shows charts and counts for TRFs, analysis results, assignments, COAs and audit activity. The figures are counted by the server for your role only, so the numbers always match the lists you can open.
 
 The Dashboard also includes a **Monthly Performance Scorecard** (available on the Dashboard page) that shows per-employee metrics for a selected month:
-- **TRFs Submitted** — number of TRFs the employee submitted in that month
-- **Analyses Submitted** — number of test analyses submitted
-- **Approved** — results approved by AGM (or Admin/GM) in the month
-- **Rejected** — results rejected (counted from the assignment history, not the current review status)
+- **TRFs Created** — number of TRFs the employee created in that month
+- **TRFs Worked On** — number of TRFs where the employee ran at least one test
+- **TRFs Completed** — TRFs locked (finally approved) in the month that the employee worked on
+- **Tests Assigned** — tests assigned to the employee in the month
+- **Tests Submitted** — tests submitted by the employee in the month
+- **Tests Approved** — tests approved by AGM (or Admin/GM) in the month
+- **Tests Rejected** — tests rejected (counted from the assignment history, not the current review status)
+- **Retests Required** — tests moved to Re-test Required in the month
+- **Open at Month End** — tests still open (not Completed/Cancelled) at month end
+- **Overdue at Month End** — tests overdue at month end
 - **Accuracy** — approved ÷ (approved + rejected) for results reviewed in the month; shows "n/a" when no results were reviewed
-- **First-Time-Right** — results approved without any prior rejection ÷ total submitted; shows "n/a" when no analyses submitted
-- **Avg Turnaround (days)** — average days from sample receipt to approval; shows "n/a" when no approvals
+- **First-Time-Right** — results approved without any prior rejection ÷ total approved; shows "n/a" when no analyses approved
+- **Outcomes** — Pass, Fail, Not Specified, NA counts for approved results
+- **Avg Turnaround (days)** — average days from assignment to submission; shows "n/a" when no submissions
+
+**Ranking (AGM, Manager, Admin only):**
+Employees with at least **3 reviewed results** (approved + rejected) in the month are ranked. The ranking order is:
+1. Accuracy % (high to low)
+2. First-Time-Right % (high to low)
+3. Tests approved (high to low)
+4. Average turnaround in days (low to high)
+5. Name (alphabetical)
+
+Ties share a rank (1, 2, 2, 4). Employees below the 3-result minimum show "n/a" for rank and appear at the bottom. The table is sorted by rank by default but all columns remain sortable.
+
+**Employee of the Month card** (visible to all roles with dashboard.view):
+Shows the name, designation and department of the top-ranked employee for the selected month. On the last day of each month it shows the current provisional leader labelled "Provisional". From the first request after the month ends, the winner is finalised and stored; the card keeps showing that winner until the last day of the following month when it switches to the new month. If no employee is eligible (fewer than 3 reviewed results), it shows "No Employee of the Month this month". Past winners are stored as snapshots (name, designation, department at decision time) so they never change even if the employee later changes role or department.
+
+**Excluded from ranking:** Employees with designations **COO, GM, AGM** are excluded from all Monthly Performance figures, the ranking, the Excel export and Employee of the Month. They review work and are not ranked. Inactive employees are also excluded.
 
 **Role-based visibility:**
-- **Analyst, Viewer, Formulation**: see only their own row
-- **AGM, Manager, Admin**: see all employees' rows plus a **Team Totals** row at the bottom
+- **Analyst, Viewer, Formulation**: see only their own row and their own rank as "Rank X of Y"
+- **AGM, Manager, Admin**: see all employees' rows plus a **Team Totals** row at the bottom, with rank column
 
-**Month boundaries** use the server's local time (India). The month ends at 23:59 on the last day. Results created at 23:59 on the last day belong to that month; results at 00:00 on the first day of the next month belong to the next month.
+**Month boundaries** use India time (Asia/Kolkata). The month ends at 23:59 on the last day. Results created at 23:59 on the last day belong to that month; results at 00:00 on the first day of the next month belong to the next month.
 
 **Export**: the Monthly Performance data is included in the Excel export from **Reports** under the sheet name **Monthly Performance**.
 

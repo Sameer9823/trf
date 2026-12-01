@@ -6,6 +6,12 @@ import type { ArdTestAssignmentStatus } from './trf.js';
  * the client, so a card can never disagree with the list it links to.
  */
 
+/** Designations excluded from monthly performance ranking and Employee of the Month. */
+export const EXCLUDED_DESIGNATIONS = ['COO', 'GM', 'AGM'] as const;
+
+/** Minimum reviewed results (approved + rejected) in a month to be eligible for ranking. */
+export const MIN_REVIEWED_FOR_RANK = 3;
+
 export interface StatusSlice<T extends string> {
   status: T;
   count: number;
@@ -15,6 +21,8 @@ export interface StatusSlice<T extends string> {
 export interface MonthlyEmployeeRow {
   employeeId: number;
   employeeName: string;
+  designation: string;
+  department: string;
   /** TRFs created by the employee in the month. */
   trfsCreated: number;
   /** TRFs where the employee ran at least one test in the month. */
@@ -49,6 +57,10 @@ export interface MonthlyEmployeeRow {
   outcomeNa: number;
   /** Average turnaround: assignment to submission, in days. */
   avgTurnaroundDays: number | null;
+  /** Rank among eligible employees (1 = best). Null if not eligible (fewer than MIN_REVIEWED_FOR_RANK reviewed results). */
+  rank: number | null;
+  /** Total number of employees ranked this month (for "Rank X of Y" display). */
+  totalRanked: number | null;
 }
 
 /** Totals row for the team (sum across all employees). */
@@ -180,3 +192,23 @@ export interface DashboardCard {
   to?: string;
   hint?: string;
 }
+
+/** Employee of the Month payload. */
+export interface EmployeeOfMonth {
+  /** Month in YYYY-MM format. */
+  month: string;
+  /** Employee name at the time of decision. */
+  employeeName: string;
+  /** Employee designation at the time of decision. */
+  designation: string;
+  /** Employee department at the time of decision. */
+  department: string;
+  /** True if the month is still running (provisional), false if final. */
+  provisional: boolean;
+  /** True if no employee was eligible this month. */
+  noEligibleEmployee: boolean;
+}
+
+export type EmployeeOfMonthResult =
+  | { ok: true; data: EmployeeOfMonth }
+  | { ok: false; message: string };

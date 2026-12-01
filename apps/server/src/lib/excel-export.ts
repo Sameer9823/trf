@@ -746,6 +746,9 @@ export async function buildExportWorkbook(
     const { rows } = await pool.query<{
       employee_id: number;
       employee_name: string;
+      designation: string;
+      department_name: string;
+      employee_code: string;
       trfs_created: string;
       trfs_worked_on: string;
       trfs_completed: string;
@@ -763,8 +766,18 @@ export async function buildExportWorkbook(
       outcome_not_specified: string;
       outcome_na: string;
       avg_turnaround_days: string | null;
+      reviewed_total: string;
+      rank: string | null;
     }>(`
       WITH
+      base_employees AS (
+        SELECT e.id AS employee_id, e.full_name AS employee_name, e.designation, e.employee_code,
+               COALESCE(d.name, '') AS department_name
+        FROM employees e
+        LEFT JOIN departments d ON d.id = e.department_id
+        WHERE e.is_active = TRUE
+          AND e.designation NOT IN ('COO', 'GM', 'AGM')
+      ),
       trfs_created_cte AS (
         SELECT t.created_by AS emp_id, count(*)::int AS cnt
         FROM trfs t
@@ -860,49 +873,105 @@ export async function buildExportWorkbook(
         WHERE ata.assigned_at <= $5::timestamptz
           AND ata.status NOT IN ('Completed', 'Cancelled')
         GROUP BY ataa.analyst_id
+      ),
+      combined AS (
+        SELECT
+          e.employee_id,
+          e.employee_name,
+          e.designation,
+          e.department_name,
+          e.employee_code,
+          COALESCE(tc.cnt, 0) AS trfs_created,
+          COALESCE(tw.cnt, 0) AS trfs_worked_on,
+          COALESCE(tcomp.cnt, 0) AS trfs_completed,
+          COALESCE(count(a.assignment_id), 0) AS tests_assigned,
+          COALESCE(count(a.assignment_id) FILTER (WHERE a.submitted_at IS NOT NULL), 0) AS tests_submitted,
+          COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) AS tests_approved,
+          COALESCE(count(DISTINCT rej.assignment_id), 0) AS tests_rejected,
+          COALESCE(rt.cnt, 0) AS tests_retests,
+          COALESCE(o.open_cnt, 0) AS tests_open_at_month_end,
+          COALESCE(o.overdue_cnt, 0) AS tests_overdue_at_month_end,
+          CASE
+            WHEN (COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) +
+                  COALESCE(count(DISTINCT rej.assignment_id), 0)) = 0 THEN NULL
+            ELSE round(100.0 * COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) /
+                 (COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) +
+                  COALESCE(count(DISTINCT rej.assignment_id), 0)), 1)
+          END AS accuracy_pct,
+          COALESCE(ftr.cnt, 0) AS first_time_right_pct,
+          COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Pass'), 0) AS outcome_pass,
+          COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Fail'), 0) AS outcome_fail,
+          COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Not Specified'), 0) AS outcome_not_specified,
+          COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'NA'), 0) AS outcome_na,
+          t.avg_days AS avg_turnaround_days,
+          COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) +
+          COALESCE(count(DISTINCT rej.assignment_id), 0) AS reviewed_total
+        FROM base_employees e
+        LEFT JOIN trfs_created_cte tc ON tc.emp_id = e.employee_id
+        LEFT JOIN trfs_worked_cte tw ON tw.emp_id = e.employee_id
+        LEFT JOIN trfs_completed_cte tcomp ON tcomp.emp_id = e.employee_id
+        LEFT JOIN assignments_cte a ON a.emp_id = e.employee_id
+        LEFT JOIN rejections_cte rej ON rej.emp_id = e.employee_id
+        LEFT JOIN retests_cte rt ON rt.emp_id = e.employee_id
+        LEFT JOIN ftr_cte ftr ON ftr.emp_id = e.employee_id
+        LEFT JOIN turnaround_cte t ON t.emp_id = e.employee_id
+        LEFT JOIN open_at_end_cte o ON o.emp_id = e.employee_id
+        ${where.where ? `AND ${where.where}` : ''}
+        GROUP BY e.employee_id, e.employee_name, e.designation, e.department_name, e.employee_code,
+                 tc.cnt, tw.cnt, tcomp.cnt, rt.cnt, o.open_cnt, o.overdue_cnt, ftr.cnt, t.avg_days
+      ),
+      ranked AS (
+        SELECT *,
+               CASE
+                 WHEN reviewed_total >= 3
+                 THEN RANK() OVER (
+                   ORDER BY
+                     accuracy_pct DESC NULLS LAST,
+                     first_time_right_pct DESC NULLS LAST,
+                     tests_approved DESC,
+                     avg_turnaround_days ASC NULLS LAST,
+                     employee_name ASC
+                 )
+                 ELSE NULL
+               END AS rank
+        FROM combined
       )
       SELECT
-        e.id AS employee_id,
-        e.full_name AS employee_name,
-        COALESCE(tc.cnt, 0)::text AS trfs_created,
-        COALESCE(tw.cnt, 0)::text AS trfs_worked_on,
-        COALESCE(tcomp.cnt, 0)::text AS trfs_completed,
-        COALESCE(count(a.assignment_id), 0)::text AS tests_assigned,
-        COALESCE(count(a.assignment_id) FILTER (WHERE a.submitted_at IS NOT NULL), 0)::text AS tests_submitted,
-        COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0)::text AS tests_approved,
-        COALESCE(count(DISTINCT rej.assignment_id), 0)::text AS tests_rejected,
-        COALESCE(rt.cnt, 0)::text AS tests_retests,
-        COALESCE(o.open_cnt, 0)::text AS tests_open_at_month_end,
-        COALESCE(o.overdue_cnt, 0)::text AS tests_overdue_at_month_end,
-        CASE
-          WHEN (COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) +
-                COALESCE(count(DISTINCT rej.assignment_id), 0)) = 0 THEN NULL
-          ELSE round(100.0 * COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) /
-               (COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.reviewed_at >= $3::timestamptz AND a.reviewed_at <= $4::timestamptz), 0) +
-                COALESCE(count(DISTINCT rej.assignment_id), 0)), 1)
-        END::text AS accuracy_pct,
-        COALESCE(ftr.cnt, 0)::text AS first_time_right_pct,
-        COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Pass'), 0)::text AS outcome_pass,
-        COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Fail'), 0)::text AS outcome_fail,
-        COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'Not Specified'), 0)::text AS outcome_not_specified,
-        COALESCE(count(a.assignment_id) FILTER (WHERE a.review_status = 'Approved' AND a.outcome = 'NA'), 0)::text AS outcome_na,
-        t.avg_days::text AS avg_turnaround_days
-      FROM employees e
-      LEFT JOIN trfs_created_cte tc ON tc.emp_id = e.id
-      LEFT JOIN trfs_worked_cte tw ON tw.emp_id = e.id
-      LEFT JOIN trfs_completed_cte tcomp ON tcomp.emp_id = e.id
-      LEFT JOIN assignments_cte a ON a.emp_id = e.id
-      LEFT JOIN rejections_cte rej ON rej.emp_id = e.id
-      LEFT JOIN retests_cte rt ON rt.emp_id = e.id
-      LEFT JOIN ftr_cte ftr ON ftr.emp_id = e.id
-      LEFT JOIN turnaround_cte t ON t.emp_id = e.id
-      LEFT JOIN open_at_end_cte o ON o.emp_id = e.id
-      WHERE e.is_active = TRUE${where.where ? ` AND ${where.where}` : ''}
-      ORDER BY e.full_name ASC
+        employee_id,
+        employee_name,
+        designation,
+        department_name,
+        employee_code,
+        trfs_created::text,
+        trfs_worked_on::text,
+        trfs_completed::text,
+        tests_assigned::text,
+        tests_submitted::text,
+        tests_approved::text,
+        tests_rejected::text,
+        tests_retests::text,
+        tests_open_at_month_end::text,
+        tests_overdue_at_month_end::text,
+        accuracy_pct::text,
+        first_time_right_pct::text,
+        outcome_pass::text,
+        outcome_fail::text,
+        outcome_not_specified::text,
+        outcome_na::text,
+        avg_turnaround_days::text,
+        reviewed_total::text,
+        rank
+      FROM ranked
+      ORDER BY
+        CASE WHEN rank IS NULL THEN 1 ELSE 0 END,
+        rank ASC NULLS LAST,
+        employee_name ASC
     `, [monthStart, monthEnd, monthStart, monthEnd, monthEnd, ...where.params]);
 
     const dataRows = rows.map((r) => ({
       employeeName: r.employee_name,
+      designation: r.designation,
+      department: r.department_name,
       trfsCreated: Number(r.trfs_created),
       trfsWorkedOn: Number(r.trfs_worked_on),
       trfsCompleted: Number(r.trfs_completed),
@@ -920,6 +989,7 @@ export async function buildExportWorkbook(
       outcomeNotSpecified: Number(r.outcome_not_specified),
       outcomeNa: Number(r.outcome_na),
       avgTurnaroundDays: r.avg_turnaround_days !== null ? Number(r.avg_turnaround_days) : 'n/a',
+      rank: r.rank !== null ? Number(r.rank) : 'n/a',
     }));
 
     // Add team totals row
@@ -934,6 +1004,8 @@ export async function buildExportWorkbook(
 
       dataRows.push({
         employeeName: 'TOTAL',
+        designation: '',
+        department: '',
         trfsCreated: sum('trfsCreated'),
         trfsWorkedOn: sum('trfsWorkedOn'),
         trfsCompleted: sum('trfsCompleted'),
@@ -953,11 +1025,14 @@ export async function buildExportWorkbook(
         avgTurnaroundDays: hasTurnaround
           ? Math.round(100 * dataRows.filter(r => typeof r.avgTurnaroundDays === 'number').reduce((acc, r) => acc + (r.avgTurnaroundDays as number), 0) / dataRows.filter(r => typeof r.avgTurnaroundDays === 'number').length) / 100
           : 'n/a',
+        rank: '',
       });
     }
 
     results.push({ name: 'Monthly Performance', rowCount: addSheet(book, 'Monthly Performance', [
       { header: 'Employee', key: 'employeeName', width: 28 },
+      { header: 'Designation', key: 'designation', width: 20 },
+      { header: 'Department', key: 'department', width: 22 },
       { header: 'TRFs Created', key: 'trfsCreated', width: 16 },
       { header: 'TRFs Worked On', key: 'trfsWorkedOn', width: 16 },
       { header: 'TRFs Completed', key: 'trfsCompleted', width: 16 },
@@ -975,6 +1050,7 @@ export async function buildExportWorkbook(
       { header: 'Not Specified', key: 'outcomeNotSpecified', width: 16 },
       { header: 'NA', key: 'outcomeNa', width: 8 },
       { header: 'Avg Turnaround (days)', key: 'avgTurnaroundDays', width: 22 },
+      { header: 'Rank', key: 'rank', width: 8 },
     ], dataRows) });
   }
 
