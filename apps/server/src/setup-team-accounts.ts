@@ -18,6 +18,15 @@ async function setupTeamAccounts() {
 
   console.log('Updating team accounts...');
   await withTransaction(async (client) => {
+    // Free up the team login emails: SHARED_TEAM members must not hold the
+    // team account's email, or the employee lookup in the login flow matches
+    // them first and rejects the sign-in before the team account is checked.
+    await client.query(
+      `UPDATE employees SET email = username || '@kawmanexact.local', version = version + 1
+       WHERE account_type = 'SHARED_TEAM' AND lower(email) IN (lower($1), lower($2))`,
+      [FRD_USERNAME, ARD_USERNAME],
+    );
+
     // Update FRD team account
     const frdResult = await client.query(
       `UPDATE team_accounts 
