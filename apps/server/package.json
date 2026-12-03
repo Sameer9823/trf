@@ -11,6 +11,7 @@
     "migrate": "tsx src/migrate.ts",
     "migrate:files": "tsx src/migrate-files-to-storage.ts",
     "seed:admin": "tsx src/seed-admin.ts",
+    "setup:team-accounts": "tsx src/setup-team-accounts.ts",
     "backup": "tsx src/backup.ts",
     "backup:counts": "tsx src/backup.ts counts",
     "test": "tsx --test --test-concurrency=1 --import ./src/tests/setup.ts src/tests/*.test.ts",
