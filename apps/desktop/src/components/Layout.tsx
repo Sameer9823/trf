@@ -13,6 +13,7 @@ import { NotificationBell } from './NotificationBell';
 export const NAV = [
   { to: '/', label: 'Dashboard', module: 'dashboard', icon: Icons.dashboard, description: 'Overview & metrics' },
   { to: '/trf', label: 'TRF Management', module: 'trf', icon: Icons.trf, description: 'Create & manage TRFs' },
+  { to: '/prs', label: 'Purchase Requests', module: 'pr', icon: Icons.pr, description: 'Create & manage PRs' },
   { to: '/assignments', label: 'Assignments', module: 'assignments', icon: Icons.assignments, description: 'Test assignments' },
   { to: '/ard', label: 'ARD', module: 'ard', icon: Icons.ard, description: 'My tests & results' },
   { to: '/frd', label: 'FRD', module: 'frd', icon: Icons.frd, description: 'Formulation team' },

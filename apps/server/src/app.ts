@@ -23,6 +23,7 @@ import { lookupsRouter } from './routes/lookups.js';
 import { auditRouter } from './routes/audit.js';
 import { notificationsRouter } from './routes/notifications.js';
 import { trfsRouter } from './routes/trfs.js';
+import { prsRouter } from './routes/prs.js';
 import { searchRouter } from './routes/search.js';
 import { settingsRouter } from './routes/settings.js';
 import { ardAssignmentsRouter } from './routes/ard-assignments.js';
@@ -176,6 +177,7 @@ export function buildApp() {
   app.use('/api/team-accounts', teamAccountsRouter);
   app.use('/api/departments', departmentsRouter);
   app.use('/api/trfs', trfsRouter);
+  app.use('/api/prs', prsRouter);
   // Assignments and the test catalogue live under their own prefixes.
   app.use('/api/assignments', assignmentsRouter);
   app.use('/api/test-catalog', catalogRouter);

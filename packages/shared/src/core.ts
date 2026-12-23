@@ -138,6 +138,7 @@ export const MODULE_ACCESS: Record<string, readonly Role[]> = {
   teamaccounts: ['Admin'],
   ard: ['Admin', 'GM', 'AGM', 'Manager'],
   frd: ['Admin', 'GM', 'AGM'],
+  pr: ['Admin', 'GM', 'AGM', 'Manager', 'Analyst', 'Viewer'],
 };
 
 export function canAccessModule(module: string, role: Role): boolean {

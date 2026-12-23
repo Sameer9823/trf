@@ -38,6 +38,10 @@ export const PERMISSIONS = [
    'approval.ardComplete',
    'teamaccounts.manage',
   'notifications.view',
+  'pr.view',
+  'pr.create',
+  'pr.edit',
+  'pr.delete',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -75,6 +79,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'settings.manage',
     'notifications.view',
     'teamaccounts.manage',
+    'pr.view',
   ],
   AGM: [
     'dashboard.view',
@@ -103,6 +108,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'audit.view',
     'settings.view',
     'notifications.view',
+    'pr.view',
   ],
   Manager: [
     'dashboard.view',

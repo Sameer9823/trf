@@ -1,4 +1,4 @@
-import { MESSAGES, TrfStatus, canTransitionTrf, canTransitionArd, ArdWorkflowStatus, RemarksStatus, ArdRemarksStatus } from '@trf/shared';
+import { MESSAGES, TrfStatus, canTransitionTrf, canTransitionArd, ArdWorkflowStatus, RemarksStatus, ArdRemarksStatus, PrStatus } from '@trf/shared';
 
 const LABELS: Record<TrfStatus, string> = {
   New: 'New',
@@ -22,6 +22,18 @@ const TONE: Record<TrfStatus, string> = {
 
 export function StatusBadge({ status }: { status: TrfStatus }) {
   return <span className={`badge ${TONE[status]}`}>{LABELS[status]}</span>;
+}
+
+const PR_STATUS_TONE: Record<PrStatus, string> = {
+  Draft: 'badge--muted',
+  Submitted: 'badge--info',
+  Approved: 'badge--ok',
+  Rejected: 'badge--danger',
+  Cancelled: 'badge--muted',
+};
+
+export function PrStatusBadge({ status }: { status: PrStatus }) {
+  return <span className={`badge ${PR_STATUS_TONE[status]}`}>{status}</span>;
 }
 
 export function PriorityBadge({ priority }: { priority: 'Low' | 'Normal' | 'High' | 'Urgent' }) {

@@ -11,3 +11,4 @@ export * from './coa.js';
 export * from './dashboard.js';
 export * from './export.js';
 export * from './audit.js';
+export * from './pr.js';

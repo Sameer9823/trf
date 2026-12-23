@@ -24,6 +24,10 @@ import { TrfDetailPage } from './pages/TrfDetail';
 import { TrfForm } from './pages/TrfForm';
 import { TrfList } from './pages/TrfList';
 import { TrfPrint } from './pages/TrfPrint';
+import { PrList } from './pages/PrList';
+import { PrForm } from './pages/PrForm';
+import { PrDetailPage } from './pages/PrDetail';
+import { PrPrint } from './pages/PrPrint';
 import { ForgotPassword } from './pages/ForgotPassword';
 import { ResetPassword } from './pages/ResetPassword';
 
@@ -102,6 +106,21 @@ function Shell() {
         } />
         <Route path="trfs/:id/print" element={
           <RequireModule module="trf"><TrfPrint /></RequireModule>
+        } />
+        <Route path="prs" element={
+          <RequireModule module="pr"><PrList /></RequireModule>
+        } />
+        <Route path="prs/new" element={
+          <RequireModule module="pr"><PrForm /></RequireModule>
+        } />
+        <Route path="prs/:id" element={
+          <RequireModule module="pr"><PrDetailPage /></RequireModule>
+        } />
+        <Route path="prs/:id/edit" element={
+          <RequireModule module="pr"><PrForm /></RequireModule>
+        } />
+        <Route path="prs/:id/print" element={
+          <RequireModule module="pr"><PrPrint /></RequireModule>
         } />
         <Route path="assignments" element={
           <RequireModule module="assignments"><Assignments /></RequireModule>

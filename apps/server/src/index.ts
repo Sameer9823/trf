@@ -33,7 +33,7 @@ async function checkRequiredColumns(): Promise<string[]> {
 }
 
 /** Essential tables the server needs to function. */
-const REQUIRED_TABLES = ['trfs', 'employees', 'departments', 'customers', 'products', 'analysis_tests', 'coas'];
+const REQUIRED_TABLES = ['trfs', 'employees', 'departments', 'customers', 'products', 'analysis_tests', 'coas', 'purchase_requests', 'purchase_request_items', 'purchase_request_signoffs'];
 
 /**
  * Checks that required tables and columns exist after migration. If essential

@@ -18,6 +18,7 @@ export const AUDIT_MODULES = [
   'coa',
   'reports',
   'settings',
+  'pr',
 ] as const;
 export type AuditModule = (typeof AUDIT_MODULES)[number];
 
@@ -68,6 +69,12 @@ export const AUDIT_ACTIONS = [
   'coa.review_cleared',
   'report.exported',
   'settings.updated',
+  'pr.created',
+  'pr.updated',
+  'pr.deleted',
+  'pr.submitted',
+  'pr.approved',
+  'pr.rejected',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -150,6 +157,12 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   'trf.ard_changed': 'ARD field changed',
   'trf.ard_status_changed': 'ARD status changed',
   'trf.deleted': 'TRF deleted',
+  'pr.created': 'PR created',
+  'pr.updated': 'PR updated',
+  'pr.deleted': 'PR deleted',
+  'pr.submitted': 'PR submitted',
+  'pr.approved': 'PR approved',
+  'pr.rejected': 'PR rejected',
 };
 
 /** What a value looked like before and after, one entry per changed field. */
