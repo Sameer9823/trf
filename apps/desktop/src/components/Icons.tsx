@@ -30,6 +30,7 @@ export const Icons = {
   frd: <Svg><path d="M6 3h12M8 3v6l-4 9a2 2 0 0 0 1.8 3h12.4a2 2 0 0 0 1.8-3l-4-9V3" /><path d="M7 15h10" /></Svg>,
   pr: <Svg><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 13h6M9 17h4" /><path d="M12 7v4M12 15v2" /></Svg>,
   eye: <Svg><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" /><circle cx="12" cy="12" r="3" /></Svg>,
+  mail: <Svg><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" /><polyline points="22,6 12,13 2,6" /></Svg>,
   download: <Svg><path d="M12 3v12M7 11l5 5 5-5M4 21h16" /></Svg>,
   chevronLeft: <Svg><path d="M15 18l-6-6 6-6" /></Svg>,
   chevronRight: <Svg><path d="M9 6l6 6-6 6" /></Svg>,

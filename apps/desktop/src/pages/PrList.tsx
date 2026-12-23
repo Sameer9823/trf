@@ -10,6 +10,7 @@ import { PrStatusBadge, formatDate } from '../components/Badges';
 import { ExportButton } from '../components/ExportButton';
 import { Modal } from '../components/Modal';
 import { useServerStatus } from '../lib/server-status';
+import { Icons } from '../components/Icons';
 
 interface ColumnDef {
   field: PrSortField | null;
@@ -20,11 +21,18 @@ interface ColumnDef {
 
 const ALL_COLUMNS: ColumnDef[] = [
   { field: 'prNumber', label: 'PR No.', alwaysVisible: true },
-  { field: 'prDate', label: 'Date', alwaysVisible: false },
+  { field: 'firstSrNo', label: 'Sr.', alwaysVisible: true },
+  { field: 'firstItemDescription', label: 'Item Description', alwaysVisible: true },
+  { field: 'firstVendor', label: 'Vendor', alwaysVisible: true },
+  { field: 'firstSupplier', label: 'Supplier', alwaysVisible: false },
+  { field: 'firstQty', label: 'QTY', alwaysVisible: true },
+  { field: 'firstUom', label: 'UOM', alwaysVisible: true },
+  { field: 'prDate', label: 'Date', alwaysVisible: true },
   { field: null, label: 'Status', alwaysVisible: true },
   { field: 'remarks', label: 'Remarks', alwaysVisible: false },
   { field: 'createdByName', label: 'Created By', alwaysVisible: false },
   { field: 'createdAt', label: 'Created At', alwaysVisible: false },
+  { field: null, label: 'Mail', alwaysVisible: true },
 ];
 
 export function PrList() {
@@ -333,6 +341,18 @@ function PrRow({ pr, columns, canEditAny, canDeleteAny, onDelete, navigate }: {
     switch (column.label) {
       case 'PR No.':
         return { node: <a className="link nowrap" href={`#/prs/${pr.id}`}>{pr.prNumber}</a>, text: null };
+      case 'Sr.':
+        return { node: <span className="nowrap">{pr.firstSrNo ?? '—'}</span>, text: pr.firstSrNo?.toString() ?? null };
+      case 'Item Description':
+        return { node: <span className="muted-cell truncate" title={pr.firstItemDescription ?? ''}>{pr.firstItemDescription ?? '—'}</span>, text: pr.firstItemDescription };
+      case 'Vendor':
+        return { node: <span className="muted-cell">{pr.firstVendor ?? '—'}</span>, text: pr.firstVendor };
+      case 'Supplier':
+        return { node: <span className="muted-cell">{pr.firstSupplier ?? '—'}</span>, text: pr.firstSupplier ?? null };
+      case 'QTY':
+        return { node: <span className="nowrap">{pr.firstQty?.toLocaleString() ?? '—'}</span>, text: pr.firstQty?.toString() ?? null };
+      case 'UOM':
+        return { node: <span className="nowrap">{pr.firstUom ?? '—'}</span>, text: pr.firstUom ?? null };
       case 'Date':
         return { node: <span className="nowrap">{formatDate(pr.prDate)}</span>, text: null };
       case 'Status':
@@ -343,6 +363,20 @@ function PrRow({ pr, columns, canEditAny, canDeleteAny, onDelete, navigate }: {
         return { node: <span className="muted-cell">{pr.createdByName ?? '—'}</span>, text: pr.createdByName };
       case 'Created At':
         return { node: <span className="nowrap">{formatDate(pr.createdAt)}</span>, text: null };
+      case 'Mail':
+        return { 
+          node: (
+            <button 
+              className="btn-icon" 
+              onClick={(e) => { e.stopPropagation(); navigate(`/prs/${pr.id}`); }} 
+              aria-label="View PR details" 
+              title="View Details"
+            >
+              {Icons.mail}
+            </button>
+          ), 
+          text: null 
+        };
       default:
         return { node: null, text: null };
     }

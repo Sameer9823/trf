@@ -121,7 +121,13 @@ prsRouter.get('/', requirePermission('pr.view'), async (req, res, next) => {
       pr.id, pr.pr_number, pr.pr_date, pr.status, pr.remarks,
       pr.created_by, e.full_name AS created_by_name,
       pr.created_at, pr.updated_at, pr.version,
-      (SELECT count(*) FROM purchase_request_items pri WHERE pri.pr_id = pr.id) AS item_count
+      (SELECT count(*) FROM purchase_request_items pri WHERE pri.pr_id = pr.id) AS item_count,
+      (SELECT pri.sr_no FROM purchase_request_items pri WHERE pri.pr_id = pr.id ORDER BY pri.sr_no LIMIT 1) AS first_sr_no,
+      (SELECT pri.item_description FROM purchase_request_items pri WHERE pri.pr_id = pr.id ORDER BY pri.sr_no LIMIT 1) AS first_item_description,
+      (SELECT pri.vendor FROM purchase_request_items pri WHERE pri.pr_id = pr.id ORDER BY pri.sr_no LIMIT 1) AS first_vendor,
+      (SELECT pri.supplier FROM purchase_request_items pri WHERE pri.pr_id = pr.id ORDER BY pri.sr_no LIMIT 1) AS first_supplier,
+      (SELECT pri.qty FROM purchase_request_items pri WHERE pri.pr_id = pr.id ORDER BY pri.sr_no LIMIT 1) AS first_qty,
+      (SELECT pri.uom FROM purchase_request_items pri WHERE pri.pr_id = pr.id ORDER BY pri.sr_no LIMIT 1) AS first_uom
     `;
 
     const listFrom = `
@@ -132,6 +138,8 @@ prsRouter.get('/', requirePermission('pr.view'), async (req, res, next) => {
     const rows = await pool.query<{
       id: number; pr_number: string; pr_date: string; status: string; remarks: string | null;
       created_by: number; created_by_name: string | null; created_at: Date; updated_at: Date; version: number; item_count: string;
+      first_sr_no: number | null; first_item_description: string | null; first_vendor: string | null;
+      first_supplier: string | null; first_qty: string | null; first_uom: string | null;
     }>(
       `SELECT ${listSelect} ${listFrom} ${whereSql}
         ORDER BY ${sortColumn} ${dir} NULLS LAST, pr.id DESC
@@ -152,6 +160,12 @@ prsRouter.get('/', requirePermission('pr.view'), async (req, res, next) => {
         updatedAt: row.updated_at.toISOString(),
         version: row.version,
         itemCount: Number(row.item_count),
+        firstSrNo: row.first_sr_no,
+        firstItemDescription: row.first_item_description,
+        firstVendor: row.first_vendor,
+        firstSupplier: row.first_supplier,
+        firstQty: row.first_qty ? Number(row.first_qty) : null,
+        firstUom: row.first_uom,
       })),
       total,
       page: filters.page,
@@ -212,6 +226,7 @@ prsRouter.get('/:id', requirePermission('pr.view'), async (req, res, next) => {
       [id],
     );
 
+    const firstItem = itemsResult.rows[0];
     const detail: PurchaseRequestDetail = {
       id: prRow.id,
       prNumber: prRow.pr_number,
@@ -237,6 +252,12 @@ prsRouter.get('/:id', requirePermission('pr.view'), async (req, res, next) => {
       rejectionReason: prRow.rejection_reason,
       emailStatus: prRow.email_status,
       lastEmailError: prRow.last_email_error,
+      firstSrNo: (firstItem as any)?.sr_no ?? null,
+      firstItemDescription: (firstItem as any)?.item_description ?? null,
+      firstVendor: (firstItem as any)?.vendor ?? null,
+      firstSupplier: (firstItem as any)?.supplier ?? null,
+      firstQty: (firstItem as any)?.qty ?? null,
+      firstUom: (firstItem as any)?.uom ?? null,
     };
     res.json(detail);
   } catch (err) {
@@ -330,6 +351,7 @@ prsRouter.post('/', requirePermission('pr.create'), validateBody(createSchema), 
       [created.id],
     );
 
+    const firstItem = itemsResult.rows[0];
     const row = detailRes.rows[0];
     const detail: PurchaseRequestDetail = {
       id: row.id,
@@ -356,6 +378,12 @@ prsRouter.post('/', requirePermission('pr.create'), validateBody(createSchema), 
       rejectionReason: row.rejection_reason,
       emailStatus: row.email_status,
       lastEmailError: row.last_email_error,
+      firstSrNo: (firstItem as any)?.sr_no ?? null,
+      firstItemDescription: (firstItem as any)?.item_description ?? null,
+      firstVendor: (firstItem as any)?.vendor ?? null,
+      firstSupplier: (firstItem as any)?.supplier ?? null,
+      firstQty: (firstItem as any)?.qty ?? null,
+      firstUom: (firstItem as any)?.uom ?? null,
     };
 
     res.status(201).json(detail);
@@ -385,7 +413,7 @@ prsRouter.patch('/:id', requirePermission('pr.edit'), validateBody(updateSchema)
       if (!current) throw notFound();
       if (current.deleted_at) throw notFound();
 
-      if (!canEditPr(user, { id: current.id, prNumber: current.pr_number, prDate: current.pr_date, status: current.status, remarks: current.remarks, createdBy: current.created_by, createdByName: '', createdAt: '', updatedAt: '', version: current.version, itemCount: 0 })) {
+      if (!canEditPr(user, { id: current.id, prNumber: current.pr_number, prDate: current.pr_date, status: current.status, remarks: current.remarks, createdBy: current.created_by, createdByName: '', createdAt: '', updatedAt: '', version: current.version, itemCount: 0, firstSrNo: null, firstItemDescription: null, firstVendor: null, firstSupplier: null, firstQty: null, firstUom: null })) {
         throw forbidden('You can only edit Draft PRs.');
       }
 
@@ -480,6 +508,7 @@ prsRouter.patch('/:id', requirePermission('pr.edit'), validateBody(updateSchema)
       [updated.id],
     );
 
+    const firstItem = itemsResult.rows[0];
     const row = detailRes.rows[0];
     const detail: PurchaseRequestDetail = {
       id: row.id,
@@ -506,6 +535,12 @@ prsRouter.patch('/:id', requirePermission('pr.edit'), validateBody(updateSchema)
       rejectionReason: row.rejection_reason,
       emailStatus: row.email_status,
       lastEmailError: row.last_email_error,
+      firstSrNo: (firstItem as any)?.sr_no ?? null,
+      firstItemDescription: (firstItem as any)?.item_description ?? null,
+      firstVendor: (firstItem as any)?.vendor ?? null,
+      firstSupplier: (firstItem as any)?.supplier ?? null,
+      firstQty: (firstItem as any)?.qty ?? null,
+      firstUom: (firstItem as any)?.uom ?? null,
     };
 
     res.json(detail);
@@ -529,7 +564,7 @@ prsRouter.delete('/:id', requirePermission('pr.delete'), async (req, res, next) 
       if (!current) throw notFound();
       if (current.deleted_at) throw notFound();
 
-      if (!canDeletePr(user, { id: current.id, prNumber: current.pr_number, prDate: '', status: current.status, remarks: null, createdBy: current.created_by, createdByName: '', createdAt: '', updatedAt: '', version: current.version, itemCount: 0 })) {
+      if (!canDeletePr(user, { id: current.id, prNumber: current.pr_number, prDate: '', status: current.status, remarks: null, createdBy: current.created_by, createdByName: '', createdAt: '', updatedAt: '', version: current.version, itemCount: 0, firstSrNo: null, firstItemDescription: null, firstVendor: null, firstSupplier: null, firstQty: null, firstUom: null })) {
         throw forbidden('You can only delete Draft PRs.');
       }
 

@@ -5,7 +5,7 @@ import { EmployeeProfile } from './auth.js';
 export const PR_STATUSES = ['Draft', 'Submitted', 'Approved', 'Rejected', 'Cancelled'] as const;
 export type PrStatus = (typeof PR_STATUSES)[number];
 
-export const PR_SORT_FIELDS = ['prNumber', 'prDate', 'status', 'remarks', 'createdAt', 'createdByName'] as const;
+export const PR_SORT_FIELDS = ['prNumber', 'prDate', 'status', 'remarks', 'createdAt', 'createdByName', 'firstSrNo', 'firstItemDescription', 'firstVendor', 'firstSupplier', 'firstQty', 'firstUom'] as const;
 export type PrSortField = (typeof PR_SORT_FIELDS)[number];
 
 export const DEFAULT_PR_FILTERS = {
@@ -55,6 +55,12 @@ export interface PurchaseRequestListItem {
   updatedAt: string;
   version: number;
   itemCount: number;
+  firstSrNo: number | null;
+  firstItemDescription: string | null;
+  firstVendor: string | null;
+  firstSupplier: string | null;
+  firstQty: number | null;
+  firstUom: string | null;
 }
 
 export interface PurchaseRequestDetail extends PurchaseRequestListItem {
