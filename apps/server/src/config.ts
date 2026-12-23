@@ -45,7 +45,7 @@ const schema = z.object({
   ADMIN_EMPLOYEE_CODE: z.string().min(1).optional(),
   ADMIN_FULL_NAME: z.string().min(1).optional(),
   ADMIN_EMAIL: z.string().email().optional(),
-  /** Email configuration for Zoho SMTP */
+  /** Email configuration for Zoho SMTP (company mailbox for password resets) */
   EMAIL_HOST: z.string().default('smtp.zoho.in'),
   EMAIL_PORT: z.coerce.number().int().default(465),
   EMAIL_SECURE: z.string().optional().transform(parseEmailSecure).default('true'),
@@ -72,6 +72,14 @@ const schema = z.object({
   S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
   /** Force path-style addressing (required for Neon Object Storage). Default true. */
   S3_FORCE_PATH_STYLE: z.string().optional().transform(parseBool).default('true'),
+  /** Zoho Mail OAuth (India data centre) for PR module */
+  ZOHO_CLIENT_ID: z.string().optional(),
+  ZOHO_CLIENT_SECRET: z.string().optional(),
+  ZOHO_REDIRECT_URI: z.string().url().optional(),
+  /** Base URL for approval links in emails (e.g., https://trf.company.com) */
+  PUBLIC_URL: z.string().url().optional(),
+  /** Encryption key for Zoho refresh tokens (32 bytes base64). Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))" */
+  ZOHO_ENCRYPTION_KEY: z.string().optional(),
 });
 
 const parsed = schema.safeParse(process.env);

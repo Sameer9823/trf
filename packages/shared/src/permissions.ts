@@ -2,7 +2,7 @@
 
 import { isSeniorDesignation } from './designations.js';
 
-export const ROLES = ['Admin', 'GM', 'AGM', 'Manager', 'Analyst', 'Software Engineer', 'Viewer'] as const;
+export const ROLES = ['Admin', 'GM', 'AGM', 'Manager', 'Analyst', 'Software Engineer', 'Viewer', 'Purchase'] as const;
 export type Role = (typeof ROLES)[number];
 
 export const PERMISSIONS = [
@@ -159,6 +159,19 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'reports.export',
   ],
   'Software Engineer': PERMISSIONS,
+  Purchase: [
+    'dashboard.view',
+    'trf.view',
+    'trf.viewAll',
+    'reports.view',
+    'reports.export',
+    'audit.view',
+    'notifications.view',
+    'pr.view',
+    'pr.create',
+    'pr.edit',
+    'pr.delete',
+  ],
 };
 
 export function roleHasPermission(role: Role, permission: Permission): boolean {

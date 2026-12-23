@@ -1,12 +1,17 @@
 import { PoolClient } from 'pg';
 import { currentActor } from './actor.js';
 
+/** Common interface for Pool and PoolClient that we need for audit. */
+export interface AuditClient {
+  query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
+}
+
 /**
  * Writes an audit row inside the caller's transaction, so an audit row can only
  * exist together with the change it describes.
  */
 export async function writeAudit(
-  client: PoolClient,
+  client: PoolClient | AuditClient,
   entry: {
     userId?: number | null;
     userName?: string | null;

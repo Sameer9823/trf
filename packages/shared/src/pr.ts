@@ -60,6 +60,17 @@ export interface PurchaseRequestListItem {
 export interface PurchaseRequestDetail extends PurchaseRequestListItem {
   items: PurchaseRequestItem[];
   signoffs: PurchaseRequestSignoff[];
+  gmApproverId: number | null;
+  directorApproverId: number | null;
+  finalApproverId: number | null;
+  gmApprovedAt: string | null;
+  directorApprovedAt: string | null;
+  finalApprovedAt: string | null;
+  rejectedAt: string | null;
+  rejectionReason: string | null;
+  createdByEmail: string | null;
+  emailStatus: string;
+  lastEmailError: string | null;
 }
 
 export type PurchaseRequestListPage = Paginated<PurchaseRequestListItem>;
@@ -79,7 +90,7 @@ export const PURCHASE_DEPARTMENT = 'Purchase';
 
 export function canAccessPr(employee: EmployeeProfile | null): boolean {
   if (!employee) return false;
-  if (employee.role === 'Admin') return true;
+  if (employee.role === 'Admin' || employee.role === 'Purchase') return true;
   return employee.departmentName === PURCHASE_DEPARTMENT;
 }
 

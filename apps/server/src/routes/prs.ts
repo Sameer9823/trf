@@ -6,8 +6,10 @@ import { PoolClient } from 'pg';
 import { pool, withTransaction } from '../db.js';
 import { AppError, badRequest, forbidden, notFound, versionConflict } from '../lib/errors.js';
 import { writeAudit } from '../lib/audit.js';
-import { nextNumber } from '../lib/numbers.js';
 import { dateOnly } from '../lib/dates.js';
+import { randomToken, hashToken } from '../lib/password.js';
+import { config } from '../config.js';
+import { sendPRSubmissionEmail, sendGMApprovalEmail, sendFinalDecisionEmail } from '../lib/pr-email.js';
 import { authenticate, currentEmployee, requirePermission, validateBody } from '../middleware/auth.js';
 
 const prsRouter = Router();
@@ -32,6 +34,7 @@ const signoffSchema = z.object({
 });
 
 const createSchema = z.object({
+  prNumber: z.string().trim().min(1, 'PR Number is required.').max(50),
   prDate: ISO_DATE.default(() => new Date().toISOString().slice(0, 10)),
   remarks: z.string().trim().max(4000).nullable().optional(),
   items: z.array(itemSchema).min(1, 'At least one item is required.'),
@@ -177,10 +180,18 @@ prsRouter.get('/:id', requirePermission('pr.view'), async (req, res, next) => {
 
     const prResult = await pool.query<{
       id: number; pr_number: string; pr_date: string; status: PrStatus; remarks: string | null;
-      created_by: number; created_by_name: string | null; created_at: Date; updated_at: Date; version: number;
+      created_by: number; created_by_name: string | null; created_by_email: string | null;
+      created_at: Date; updated_at: Date; version: number;
+      gm_approver_id: number | null; director_approver_id: number | null; final_approver_id: number | null;
+      gm_approved_at: Date | null; director_approved_at: Date | null; final_approved_at: Date | null;
+      rejected_at: Date | null; rejection_reason: string | null; email_status: string; last_email_error: string | null;
     }>(
       `SELECT pr.id, pr.pr_number, pr.pr_date, pr.status, pr.remarks,
-              pr.created_by, e.full_name AS created_by_name, pr.created_at, pr.updated_at, pr.version
+              pr.created_by, e.full_name AS created_by_name, e.email AS created_by_email,
+              pr.created_at, pr.updated_at, pr.version,
+              pr.gm_approver_id, pr.director_approver_id, pr.final_approver_id,
+              pr.gm_approved_at, pr.director_approved_at, pr.final_approved_at,
+              pr.rejected_at, pr.rejection_reason, pr.email_status, pr.last_email_error
        FROM purchase_requests pr
        LEFT JOIN employees e ON e.id = pr.created_by
        ${whereClause}`,
@@ -209,12 +220,23 @@ prsRouter.get('/:id', requirePermission('pr.view'), async (req, res, next) => {
       remarks: prRow.remarks,
       createdBy: prRow.created_by,
       createdByName: prRow.created_by_name,
+      createdByEmail: prRow.created_by_email,
       createdAt: prRow.created_at.toISOString(),
       updatedAt: prRow.updated_at.toISOString(),
       version: prRow.version,
       itemCount: itemsResult.rows.length,
       items: itemsResult.rows,
       signoffs: signoffsResult.rows,
+      gmApproverId: prRow.gm_approver_id,
+      directorApproverId: prRow.director_approver_id,
+      finalApproverId: prRow.final_approver_id,
+      gmApprovedAt: prRow.gm_approved_at?.toISOString() ?? null,
+      directorApprovedAt: prRow.director_approved_at?.toISOString() ?? null,
+      finalApprovedAt: prRow.final_approved_at?.toISOString() ?? null,
+      rejectedAt: prRow.rejected_at?.toISOString() ?? null,
+      rejectionReason: prRow.rejection_reason,
+      emailStatus: prRow.email_status,
+      lastEmailError: prRow.last_email_error,
     };
     res.json(detail);
   } catch (err) {
@@ -236,13 +258,11 @@ prsRouter.post('/', requirePermission('pr.create'), validateBody(createSchema), 
     const body = req.body as z.infer<typeof createSchema>;
 
     const created = await withTransaction(async (client) => {
-      const prNumber = await nextNumber(client, 'PR', Number((body.prDate as string).slice(0, 4)));
-
       const inserted = await client.query<{ id: number }>(
         `INSERT INTO purchase_requests (pr_number, pr_date, remarks, created_by, status)
          VALUES ($1, $2, $3, $4, 'Draft')
          RETURNING id`,
-        [prNumber, body.prDate, body.remarks ?? null, user.id],
+        [body.prNumber, body.prDate, body.remarks ?? null, user.id],
       );
       const id = inserted.rows[0].id;
 
@@ -271,19 +291,27 @@ prsRouter.post('/', requirePermission('pr.create'), validateBody(createSchema), 
 
       await writeAudit(client, {
         userId: user.id, userName: user.fullName, action: 'pr.created', module: 'pr',
-        recordType: 'PR', recordRef: prNumber,
-        newValue: { prNumber, prDate: body.prDate, itemCount: body.items.length },
+        recordType: 'PR', recordRef: body.prNumber,
+        newValue: { prNumber: body.prNumber, prDate: body.prDate, itemCount: body.items.length },
       });
 
-      return { id, prNumber };
+      return { id, prNumber: body.prNumber };
     });
 
     const detailRes = await pool.query<{
       id: number; pr_number: string; pr_date: string; status: PrStatus; remarks: string | null;
-      created_by: number; created_by_name: string | null; created_at: Date; updated_at: Date; version: number;
+      created_by: number; created_by_name: string | null; created_by_email: string | null;
+      created_at: Date; updated_at: Date; version: number;
+      gm_approver_id: number | null; director_approver_id: number | null; final_approver_id: number | null;
+      gm_approved_at: Date | null; director_approved_at: Date | null; final_approved_at: Date | null;
+      rejected_at: Date | null; rejection_reason: string | null; email_status: string; last_email_error: string | null;
     }>(
       `SELECT pr.id, pr.pr_number, pr.pr_date, pr.status, pr.remarks,
-              pr.created_by, e.full_name AS created_by_name, pr.created_at, pr.updated_at, pr.version
+              pr.created_by, e.full_name AS created_by_name, e.email AS created_by_email,
+              pr.created_at, pr.updated_at, pr.version,
+              pr.gm_approver_id, pr.director_approver_id, pr.final_approver_id,
+              pr.gm_approved_at, pr.director_approved_at, pr.final_approved_at,
+              pr.rejected_at, pr.rejection_reason, pr.email_status, pr.last_email_error
        FROM purchase_requests pr
        LEFT JOIN employees e ON e.id = pr.created_by
        WHERE pr.id = $1`,
@@ -302,20 +330,32 @@ prsRouter.post('/', requirePermission('pr.create'), validateBody(createSchema), 
       [created.id],
     );
 
+    const row = detailRes.rows[0];
     const detail: PurchaseRequestDetail = {
-      id: detailRes.rows[0].id,
-      prNumber: detailRes.rows[0].pr_number,
-      prDate: detailRes.rows[0].pr_date,
-      status: detailRes.rows[0].status,
-      remarks: detailRes.rows[0].remarks,
-      createdBy: detailRes.rows[0].created_by,
-      createdByName: detailRes.rows[0].created_by_name,
-      createdAt: detailRes.rows[0].created_at.toISOString(),
-      updatedAt: detailRes.rows[0].updated_at.toISOString(),
-      version: detailRes.rows[0].version,
+      id: row.id,
+      prNumber: row.pr_number,
+      prDate: row.pr_date,
+      status: row.status,
+      remarks: row.remarks,
+      createdBy: row.created_by,
+      createdByName: row.created_by_name,
+      createdByEmail: row.created_by_email,
+      createdAt: row.created_at.toISOString(),
+      updatedAt: row.updated_at.toISOString(),
+      version: row.version,
       itemCount: itemsResult.rows.length,
       items: itemsResult.rows,
       signoffs: signoffsResult.rows,
+      gmApproverId: row.gm_approver_id,
+      directorApproverId: row.director_approver_id,
+      finalApproverId: row.final_approver_id,
+      gmApprovedAt: row.gm_approved_at?.toISOString() ?? null,
+      directorApprovedAt: row.director_approved_at?.toISOString() ?? null,
+      finalApprovedAt: row.final_approved_at?.toISOString() ?? null,
+      rejectedAt: row.rejected_at?.toISOString() ?? null,
+      rejectionReason: row.rejection_reason,
+      emailStatus: row.email_status,
+      lastEmailError: row.last_email_error,
     };
 
     res.status(201).json(detail);
@@ -410,10 +450,18 @@ prsRouter.patch('/:id', requirePermission('pr.edit'), validateBody(updateSchema)
 
     const detailRes = await pool.query<{
       id: number; pr_number: string; pr_date: string; status: PrStatus; remarks: string | null;
-      created_by: number; created_by_name: string | null; created_at: Date; updated_at: Date; version: number;
+      created_by: number; created_by_name: string | null; created_by_email: string | null;
+      created_at: Date; updated_at: Date; version: number;
+      gm_approver_id: number | null; director_approver_id: number | null; final_approver_id: number | null;
+      gm_approved_at: Date | null; director_approved_at: Date | null; final_approved_at: Date | null;
+      rejected_at: Date | null; rejection_reason: string | null; email_status: string; last_email_error: string | null;
     }>(
       `SELECT pr.id, pr.pr_number, pr.pr_date, pr.status, pr.remarks,
-              pr.created_by, e.full_name AS created_by_name, pr.created_at, pr.updated_at, pr.version
+              pr.created_by, e.full_name AS created_by_name, e.email AS created_by_email,
+              pr.created_at, pr.updated_at, pr.version,
+              pr.gm_approver_id, pr.director_approver_id, pr.final_approver_id,
+              pr.gm_approved_at, pr.director_approved_at, pr.final_approved_at,
+              pr.rejected_at, pr.rejection_reason, pr.email_status, pr.last_email_error
        FROM purchase_requests pr
        LEFT JOIN employees e ON e.id = pr.created_by
        WHERE pr.id = $1`,
@@ -432,20 +480,32 @@ prsRouter.patch('/:id', requirePermission('pr.edit'), validateBody(updateSchema)
       [updated.id],
     );
 
+    const row = detailRes.rows[0];
     const detail: PurchaseRequestDetail = {
-      id: detailRes.rows[0].id,
-      prNumber: detailRes.rows[0].pr_number,
-      prDate: detailRes.rows[0].pr_date,
-      status: detailRes.rows[0].status,
-      remarks: detailRes.rows[0].remarks,
-      createdBy: detailRes.rows[0].created_by,
-      createdByName: detailRes.rows[0].created_by_name,
-      createdAt: detailRes.rows[0].created_at.toISOString(),
-      updatedAt: detailRes.rows[0].updated_at.toISOString(),
-      version: detailRes.rows[0].version,
+      id: row.id,
+      prNumber: row.pr_number,
+      prDate: row.pr_date,
+      status: row.status,
+      remarks: row.remarks,
+      createdBy: row.created_by,
+      createdByName: row.created_by_name,
+      createdByEmail: row.created_by_email,
+      createdAt: row.created_at.toISOString(),
+      updatedAt: row.updated_at.toISOString(),
+      version: row.version,
       itemCount: itemsResult.rows.length,
       items: itemsResult.rows,
       signoffs: signoffsResult.rows,
+      gmApproverId: row.gm_approver_id,
+      directorApproverId: row.director_approver_id,
+      finalApproverId: row.final_approver_id,
+      gmApprovedAt: row.gm_approved_at?.toISOString() ?? null,
+      directorApprovedAt: row.director_approved_at?.toISOString() ?? null,
+      finalApprovedAt: row.final_approved_at?.toISOString() ?? null,
+      rejectedAt: row.rejected_at?.toISOString() ?? null,
+      rejectionReason: row.rejection_reason,
+      emailStatus: row.email_status,
+      lastEmailError: row.last_email_error,
     };
 
     res.json(detail);
@@ -482,6 +542,389 @@ prsRouter.delete('/:id', requirePermission('pr.delete'), async (req, res, next) 
     });
 
     res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /api/prs/:id/submit - Submit PR for approval, sends email to GM */
+const submitSchema = z.object({
+  version: z.number().int().positive(),
+  gmEmail: z.string().email(),
+  ccEmail: z.string().email().optional().nullable(),
+  subject: z.string().trim().max(500).optional(),
+  message: z.string().trim().max(10000).optional().nullable(),
+});
+
+prsRouter.post('/:id/submit', requirePermission('pr.edit'), validateBody(submitSchema), async (req, res, next) => {
+  const user = currentEmployee(req);
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw notFound();
+    const body = req.body as z.infer<typeof submitSchema>;
+
+    const updated = await withTransaction(async (client) => {
+      const before = await client.query(
+        `SELECT pr.*, e.full_name AS created_by_name, e.email AS created_by_email
+         FROM purchase_requests pr
+         JOIN employees e ON e.id = pr.created_by
+         WHERE pr.id = $1 FOR UPDATE`,
+        [id],
+      );
+      const pr = before.rows[0];
+      if (!pr) throw notFound();
+      if (pr.deleted_at) throw notFound();
+
+      if (pr.created_by !== user.id && user.role !== 'Admin') {
+        throw forbidden('Only the requester can submit this PR');
+      }
+      if (pr.status !== 'Draft') {
+        throw badRequest('Only Draft PRs can be submitted');
+      }
+
+      const itemsRes = await client.query(
+        `SELECT * FROM purchase_request_items WHERE pr_id = $1 ORDER BY sr_no`,
+        [id],
+      );
+      const signoffsRes = await client.query(
+        `SELECT * FROM purchase_request_signoffs WHERE pr_id = $1`,
+        [id],
+      );
+
+      const ctx = {
+        prId: pr.id,
+        prNumber: pr.pr_number,
+        prDate: pr.pr_date,
+        remarks: pr.remarks,
+        items: itemsRes.rows,
+        signoffs: signoffsRes.rows,
+        createdByName: pr.created_by_name,
+        createdByEmail: pr.created_by_email,
+      };
+
+      // Create approval token for GM
+      const gmToken = randomToken(32);
+      const gmTokenHash = hashToken(gmToken);
+      const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+      
+      await client.query(
+        `INSERT INTO pr_approval_tokens (pr_id, stage, approver_employee_id, action, token_hash, expires_at)
+         VALUES ($1, 'gm_approve', 
+           (SELECT id FROM employees WHERE email = $2 AND is_active = TRUE LIMIT 1),
+           'approve', $3, $4)`,
+        [id, body.gmEmail, gmTokenHash, expiresAt],
+      );
+
+      const gmRes = await client.query(
+        `SELECT id, full_name, email FROM employees WHERE email = $1 AND is_active = TRUE`,
+        [body.gmEmail],
+      );
+      const gm = gmRes.rows[0];
+      if (!gm) throw badRequest('GM not found or inactive');
+
+      // Build approve/reject URLs
+      const baseUrl = config.PUBLIC_URL ?? config.FRONTEND_URL ?? 'http://localhost:5173';
+      const approveUrl = `${baseUrl}/api/pr-mail/approve/${encodeURIComponent(gmToken)}`;
+      const rejectUrl = approveUrl; // Same link, action determined by token
+
+      const result = await sendPRSubmissionEmail(client, user.id, ctx, body.gmEmail, body.ccEmail ?? undefined, body.subject, body.message ?? undefined);
+      
+      if (!result.success) {
+        // Don't fail the submit if email fails, but record it
+        await client.query(
+          `UPDATE purchase_requests SET status = 'Submitted', email_status = 'failed', last_email_error = $2 WHERE id = $1`,
+          [id, result.error],
+        );
+        return { pr, emailSent: false, emailError: result.error };
+      }
+
+      await client.query(
+        `UPDATE purchase_requests SET status = 'Submitted', email_status = 'sent', gm_approver_id = $2, gm_approved_at = NULL WHERE id = $1`,
+        [id, gm.id],
+      );
+
+      return { pr, emailSent: true, approveUrl, rejectUrl };
+    });
+
+    res.json({ ok: true, pr: updated.pr, emailSent: updated.emailSent, emailError: updated.emailError });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /api/prs/:id/approve - Approve PR at current stage */
+const approveSchema = z.object({
+  version: z.number().int().positive(),
+  stage: z.enum(['gm_approve', 'director_approve', 'final_approve']),
+  nextApproverEmail: z.string().email().optional().nullable(), // For gm_approve/director_approve
+  ccEmail: z.string().email().optional().nullable(),
+  subject: z.string().trim().max(500).optional(),
+  message: z.string().trim().max(10000).optional().nullable(),
+});
+
+prsRouter.post('/:id/approve', requirePermission('pr.edit'), validateBody(approveSchema), async (req, res, next) => {
+  const user = currentEmployee(req);
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw notFound();
+    const body = req.body as z.infer<typeof approveSchema>;
+
+    if (!['Admin', 'GM', 'Manager'].includes(user.role)) {
+      throw forbidden('Only GM, Manager, or Admin can approve PRs');
+    }
+
+    const updated = await withTransaction(async (client) => {
+      const before = await client.query(
+        `SELECT pr.*, e.full_name AS created_by_name, e.email AS created_by_email
+         FROM purchase_requests pr
+         JOIN employees e ON e.id = pr.created_by
+         WHERE pr.id = $1 FOR UPDATE`,
+        [id],
+      );
+      const pr = before.rows[0];
+      if (!pr) throw notFound();
+      if (pr.deleted_at) throw notFound();
+
+      const itemsRes = await client.query(`SELECT * FROM purchase_request_items WHERE pr_id = $1 ORDER BY sr_no`, [id]);
+      const signoffsRes = await client.query(`SELECT * FROM purchase_request_signoffs WHERE pr_id = $1`, [id]);
+
+      const ctx = {
+        prId: pr.id,
+        prNumber: pr.pr_number,
+        prDate: pr.pr_date,
+        remarks: pr.remarks,
+        items: itemsRes.rows,
+        signoffs: signoffsRes.rows,
+        createdByName: pr.created_by_name,
+        createdByEmail: pr.created_by_email,
+      };
+
+      if (body.stage === 'gm_approve') {
+        if (pr.status !== 'Submitted' || pr.gm_approver_id) {
+          throw badRequest('PR is not awaiting GM approval');
+        }
+        if (pr.gm_approver_id !== user.id && user.role !== 'Admin') {
+          throw forbidden('Only the assigned GM can approve at this stage');
+        }
+
+        await client.query(
+          `UPDATE purchase_requests SET gm_approver_id = $2, gm_approved_at = now() WHERE id = $1`,
+          [id, user.id],
+        );
+
+        // If there's a next approver (Director), create token and send email
+        if (body.nextApproverEmail) {
+          const dirRes = await client.query(
+            `SELECT id, full_name, email FROM employees WHERE email = $1 AND is_active = TRUE`,
+            [body.nextApproverEmail],
+          );
+          const dir = dirRes.rows[0];
+          if (!dir) throw badRequest('Director not found or inactive');
+
+          const dirToken = randomToken(32);
+          const dirTokenHash = hashToken(dirToken);
+          const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+          
+          await client.query(
+            `INSERT INTO pr_approval_tokens (pr_id, stage, approver_employee_id, action, token_hash, expires_at)
+             VALUES ($1, 'director_approve', $2, 'approve', $3, $4)`,
+            [id, dir.id, dirTokenHash, expiresAt],
+          );
+
+          const baseUrl = config.PUBLIC_URL ?? config.FRONTEND_URL ?? 'http://localhost:5173';
+          const approveUrl = `${baseUrl}/api/pr-mail/approve/${encodeURIComponent(dirToken)}`;
+          const rejectUrl = approveUrl;
+
+          const gmRes = await client.query(`SELECT full_name, email FROM employees WHERE id = $1`, [user.id]);
+          const gm = gmRes.rows[0];
+
+          await sendGMApprovalEmail(client, user.id, {
+            ...ctx,
+            gmName: gm?.full_name ?? '',
+            gmEmail: gm?.email ?? '',
+            directorName: dir.full_name,
+            directorEmail: dir.email,
+            approveUrl,
+            rejectUrl,
+          }, dir.email, body.ccEmail ?? undefined, body.subject, body.message ?? undefined);
+
+          await client.query(
+            `UPDATE purchase_requests SET director_approver_id = $2 WHERE id = $1`,
+            [id, dir.id],
+          );
+        } else {
+          // No director - create final approval token for GM/Admin
+          const finalToken = randomToken(32);
+          const finalTokenHash = hashToken(finalToken);
+          const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+          
+          await client.query(
+            `INSERT INTO pr_approval_tokens (pr_id, stage, approver_employee_id, action, token_hash, expires_at)
+             VALUES ($1, 'final_approve', $2, 'approve', $3, $4)`,
+            [id, user.id, finalTokenHash, expiresAt],
+          );
+        }
+
+        return { pr };
+      }
+
+      if (body.stage === 'director_approve') {
+        if (pr.status !== 'Submitted' || !pr.gm_approver_id || pr.director_approver_id) {
+          throw badRequest('PR is not awaiting Director approval');
+        }
+        if (pr.director_approver_id !== user.id && user.role !== 'Admin') {
+          throw forbidden('Only the assigned Director can approve at this stage');
+        }
+
+        await client.query(
+          `UPDATE purchase_requests SET director_approver_id = $2, director_approved_at = now() WHERE id = $1`,
+          [id, user.id],
+        );
+
+        // Create final approval token
+        const finalToken = randomToken(32);
+        const finalTokenHash = hashToken(finalToken);
+        const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+        
+        await client.query(
+          `INSERT INTO pr_approval_tokens (pr_id, stage, approver_employee_id, action, token_hash, expires_at)
+           VALUES ($1, 'final_approve', $2, 'approve', $3, $4)`,
+          [id, user.id, finalTokenHash, expiresAt],
+        );
+
+        return { pr };
+      }
+
+      if (body.stage === 'final_approve') {
+        if (pr.status !== 'Submitted' || !pr.director_approver_id || pr.final_approver_id) {
+          throw badRequest('PR is not awaiting final approval');
+        }
+        if (!['Admin', 'GM'].includes(user.role)) {
+          throw forbidden('Only GM or Admin can give final approval');
+        }
+
+        // Send final approval email to requester
+        const requesterRes = await client.query(`SELECT full_name, email FROM employees WHERE id = $1`, [pr.created_by]);
+        const requester = requesterRes.rows[0];
+        if (!requester) throw notFound('Requester not found');
+
+        const itemsRes = await client.query(`SELECT * FROM purchase_request_items WHERE pr_id = $1 ORDER BY sr_no`, [id]);
+        const signoffsRes = await client.query(`SELECT * FROM purchase_request_signoffs WHERE pr_id = $1`, [id]);
+
+        const ctx = {
+          prId: pr.id,
+          prNumber: pr.pr_number,
+          prDate: pr.pr_date,
+          remarks: pr.remarks,
+          items: itemsRes.rows,
+          signoffs: signoffsRes.rows,
+          createdByName: pr.created_by_name,
+          createdByEmail: pr.created_by_email,
+        };
+
+        await sendFinalDecisionEmail(client, user.id, {
+          ...ctx,
+          requesterName: requester.full_name,
+          requesterEmail: requester.email,
+          finalStatus: 'Approved',
+        }, body.subject, body.message ?? undefined);
+
+        await client.query(
+          `UPDATE purchase_requests SET status = 'Approved', final_approver_id = $2, final_approved_at = now() WHERE id = $1`,
+          [id, user.id],
+        );
+
+        return { pr };
+      }
+
+      throw badRequest(`Unknown approval stage: ${body.stage}`);
+    });
+
+    res.json({ ok: true, pr: updated.pr });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /api/prs/:id/reject - Reject PR at current stage */
+const rejectSchema = z.object({
+  version: z.number().int().positive(),
+  stage: z.enum(['gm_approve', 'director_approve', 'final_approve']),
+  reason: z.string().trim().min(1, 'Rejection reason is required').max(2000),
+  subject: z.string().trim().max(500).optional(),
+  message: z.string().trim().max(10000).optional().nullable(),
+});
+
+prsRouter.post('/:id/reject', requirePermission('pr.edit'), validateBody(rejectSchema), async (req, res, next) => {
+  const user = currentEmployee(req);
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw notFound();
+    const body = req.body as z.infer<typeof rejectSchema>;
+
+    if (!['Admin', 'GM', 'Manager'].includes(user.role)) {
+      throw forbidden('Only GM, Manager, or Admin can reject PRs');
+    }
+
+    const updated = await withTransaction(async (client) => {
+      const before = await client.query(
+        `SELECT pr.*, e.full_name AS created_by_name, e.email AS created_by_email
+         FROM purchase_requests pr
+         JOIN employees e ON e.id = pr.created_by
+         WHERE pr.id = $1 FOR UPDATE`,
+        [id],
+      );
+      const pr = before.rows[0];
+      if (!pr) throw notFound();
+      if (pr.deleted_at) throw notFound();
+
+      const itemsRes = await client.query(`SELECT * FROM purchase_request_items WHERE pr_id = $1 ORDER BY sr_no`, [id]);
+      const signoffsRes = await client.query(`SELECT * FROM purchase_request_signoffs WHERE pr_id = $1`, [id]);
+
+      const ctx = {
+        prId: pr.id,
+        prNumber: pr.pr_number,
+        prDate: pr.pr_date,
+        remarks: pr.remarks,
+        items: itemsRes.rows,
+        signoffs: signoffsRes.rows,
+        createdByName: pr.created_by_name,
+        createdByEmail: pr.created_by_email,
+      };
+
+      // Validate stage
+      if (body.stage === 'gm_approve' && (pr.status !== 'Submitted' || pr.gm_approver_id)) {
+        throw badRequest('PR is not awaiting GM approval');
+      }
+      if (body.stage === 'director_approve' && (pr.status !== 'Submitted' || !pr.gm_approver_id || pr.director_approver_id)) {
+        throw badRequest('PR is not awaiting Director approval');
+      }
+      if (body.stage === 'final_approve' && (pr.status !== 'Submitted' || !pr.director_approver_id || pr.final_approver_id)) {
+        throw badRequest('PR is not awaiting final approval');
+      }
+
+      // Send rejection email to requester
+      const requesterRes = await client.query(`SELECT full_name, email FROM employees WHERE id = $1`, [pr.created_by]);
+      const requester = requesterRes.rows[0];
+      if (!requester) throw notFound('Requester not found');
+
+      await sendFinalDecisionEmail(client, user.id, {
+        ...ctx,
+        requesterName: requester.full_name,
+        requesterEmail: requester.email,
+        finalStatus: 'Rejected',
+        rejectionReason: body.reason,
+      }, body.subject, body.message ?? undefined);
+
+      await client.query(
+        `UPDATE purchase_requests SET status = 'Rejected', rejected_at = now(), rejection_reason = $2 WHERE id = $1`,
+        [id, body.reason],
+      );
+
+      return { pr };
+    });
+
+    res.json({ ok: true, pr: updated.pr });
   } catch (err) {
     next(err);
   }

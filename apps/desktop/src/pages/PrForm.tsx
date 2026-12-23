@@ -27,6 +27,7 @@ interface FormSignoff {
 }
 
 interface FormState {
+  prNumber: string;
   prDate: string;
   remarks: string;
   items: FormItem[];
@@ -35,6 +36,7 @@ interface FormState {
 }
 
 const blank = (today: string): FormState => ({
+  prNumber: '',
   prDate: today,
   remarks: '',
   items: [{ srNo: 1, itemDescription: '', vendor: '', supplier: '', qty: 1, uom: '' }],
@@ -57,7 +59,6 @@ export function PrForm() {
   const canAccess = employee ? canAccessPr(employee) : false;
 
   const [form, setForm] = useState<FormState>(() => blank(today()));
-  const [prNumber, setPrNumber] = useState('');
   const [version, setVersion] = useState<number | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -73,8 +74,8 @@ export function PrForm() {
       if (!res.ok || !res.data) { setError(messageOf(res.data, 'This PR could not be loaded.')); return; }
       const pr = res.data;
       setVersion(pr.version);
-      setPrNumber(pr.prNumber);
       setForm({
+        prNumber: pr.prNumber,
         prDate: pr.prDate,
         remarks: pr.remarks ?? '',
         items: pr.items.map(item => ({
@@ -145,6 +146,7 @@ export function PrForm() {
     if (busy || !canCreate) return;
 
     const localFields: Record<string, string> = {};
+    if (!form.prNumber.trim()) localFields.prNumber = 'PR Number is required.';
     if (!form.prDate) localFields.prDate = 'Date is required.';
     if (form.items.some(item => !item.itemDescription.trim())) localFields.itemDescription = 'Item description is required for all rows.';
     if (form.items.some(item => item.qty <= 0)) localFields.qty = 'Quantity must be greater than 0 for all rows.';
@@ -161,6 +163,7 @@ export function PrForm() {
     setFields({});
 
     const body = {
+      prNumber: form.prNumber.trim(),
       prDate: form.prDate,
       remarks: form.remarks.trim() || null,
       items: form.items.map(item => ({
@@ -217,8 +220,9 @@ export function PrForm() {
           </header>
 
           <div className="grid">
-            <Field htmlFor="pr-number" label="PR No." lockOwner="System">
-              <input id="pr-number" value={prNumber || 'Assigned on create'} readOnly disabled placeholder="Assigned when the PR is created" />
+            <Field htmlFor="pr-number" label="PR No." lockOwner={isEdit ? 'System' : undefined} error={fields.prNumber}>
+              <input id="pr-number" disabled={isEdit} value={form.prNumber}
+                onChange={(e) => setForm(prev => ({ ...prev, prNumber: e.target.value }))} placeholder="Enter PR Number" />
             </Field>
 
             <Field htmlFor="pr-date" label="Date" lockOwner={lock} error={fields.prDate}>

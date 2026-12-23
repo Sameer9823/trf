@@ -24,3 +24,14 @@ export function dateOnly(value: Date | string | null | undefined): string | null
   if (!value) return null;
   return typeof value === 'string' ? value.slice(0, 10) : localDay(value);
 }
+
+/** Format as DD.MM.YYYY for display (used in print views). */
+export function ddMMyyyy(value: string | Date | null | undefined): string {
+  if (!value) return '';
+  const date = typeof value === 'string' ? new Date(`${value}T00:00:00`) : value;
+  if (isNaN(date.getTime())) return '';
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const year = date.getFullYear();
+  return `${day}.${month}.${year}`;
+}
