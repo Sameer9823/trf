@@ -102,9 +102,9 @@ const COLUMN_TO_FIELD: Record<string, string> = {
 
 /**
  * One place decides what a designation and an account type allow, so creating and
- * editing a person cannot disagree. GM and COO are administrator designations:
- * choosing one makes the person an Admin. AGM is a senior designation with its
- * own AGM role. An Admin or AGM can never be a member of a shared team login,
+ * editing a person cannot disagree. GM, COO, and CEO are administrator designations:
+ * choosing one makes the person an Admin. AGM and Director are senior designations
+ * with their own handling. An Admin or AGM can never be a member of a shared team login,
  * because an approval must name one person.
  */
 function resolveAccess(input: {
