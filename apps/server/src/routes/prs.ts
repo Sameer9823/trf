@@ -37,6 +37,7 @@ const createSchema = z.object({
   prNumber: z.string().trim().min(1, 'PR Number is required.').max(50),
   prDate: ISO_DATE.default(() => new Date().toISOString().slice(0, 10)),
   remarks: z.string().trim().max(4000).nullable().optional(),
+  status: z.enum(PR_STATUSES).default('Draft'),
   items: z.array(itemSchema).min(1, 'At least one item is required.'),
   signoffs: z.array(signoffSchema).optional(),
 });
@@ -281,9 +282,9 @@ prsRouter.post('/', requirePermission('pr.create'), validateBody(createSchema), 
     const created = await withTransaction(async (client) => {
       const inserted = await client.query<{ id: number }>(
         `INSERT INTO purchase_requests (pr_number, pr_date, remarks, created_by, status)
-         VALUES ($1, $2, $3, $4, 'Draft')
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING id`,
-        [body.prNumber, body.prDate, body.remarks ?? null, user.id],
+        [body.prNumber, body.prDate, body.remarks ?? null, user.id, body.status ?? 'Draft'],
       );
       const id = inserted.rows[0].id;
 

@@ -166,6 +166,7 @@ export function PrForm() {
       prNumber: form.prNumber.trim(),
       prDate: form.prDate,
       remarks: form.remarks.trim() || null,
+      status: form.status,
       items: form.items.map(item => ({
         itemDescription: item.itemDescription.trim(),
         vendor: item.vendor.trim() || null,
