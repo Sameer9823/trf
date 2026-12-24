@@ -26,6 +26,13 @@ export function ServerStatusProvider({ children }: { children: ReactNode }) {
 
   const recheck = useCallback(async () => {
     if (inFlight.current) return;
+    if (!window.trf) {
+      setState('offline');
+      setServerUrl('');
+      setLastChecked(new Date());
+      inFlight.current = false;
+      return;
+    }
     inFlight.current = true;
     try {
       const cfg = await window.trf.getConfig();
@@ -35,6 +42,8 @@ export function ServerStatusProvider({ children }: { children: ReactNode }) {
       const up = res.ok && res.data?.database === 'connected';
       setHealth(res.data ?? null);
       setState(up ? 'connected' : 'offline');
+    } catch {
+      setState('offline');
     } finally {
       setLastChecked(new Date());
       inFlight.current = false;

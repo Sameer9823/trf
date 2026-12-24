@@ -62,21 +62,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const session = await window.trf.session();
-      if (cancelled) return;
-      if (!session.signedIn) return setStatus('signed-out');
-      const res = await window.trf.request<MeResponse>({ method: 'GET', path: '/api/auth/me' });
-      if (cancelled) return;
-      if (res.ok && res.data) applyProfile(res.data);
-      else setStatus('signed-out');
+      if (!window.trf) {
+        if (!cancelled) setStatus('signed-out');
+        return;
+      }
+      try {
+        const session = await window.trf.session();
+        if (cancelled) return;
+        if (!session.signedIn) return setStatus('signed-out');
+        const res = await window.trf.request<MeResponse>({ method: 'GET', path: '/api/auth/me' });
+        if (cancelled) return;
+        if (res.ok && res.data) applyProfile(res.data);
+        else setStatus('signed-out');
+      } catch {
+        if (!cancelled) setStatus('signed-out');
+      }
     })();
     return () => { cancelled = true; };
   }, [applyProfile]);
 
   // The main process drops the session when a refresh fails or the user is deactivated.
-  useEffect(() => window.trf.onSignedOut(() => { setEmployee(null); setPermissions([]); setActingEmployeeId(null); setAccountId(null); setStatus('signed-out'); }), []);
+  useEffect(() => {
+    if (window.trf) {
+      window.trf.onSignedOut(() => { setEmployee(null); setPermissions([]); setActingEmployeeId(null); setAccountId(null); setStatus('signed-out'); });
+    }
+  }, []);
 
   const login = useCallback(async (username: string, password: string) => {
+    if (!window.trf) {
+      return { ok: false as const, message: 'Desktop app is required to sign in.' };
+    }
     const res = await window.trf.login(username, password) as { ok: boolean; data?: { employee: EmployeeProfile; tokens?: unknown }; error?: string };
     if (!res.ok || !res.data?.employee) {
       const body = res.data as { error?: { message?: string } } | undefined;
