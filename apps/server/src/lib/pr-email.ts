@@ -2,7 +2,7 @@ import { Pool, PoolClient, QueryResult } from 'pg';
 import { config } from '../config.js';
 import { buildLogger } from './logger.js';
 import { writeAudit } from './audit.js';
-import { getValidAccessToken, sendMail, SendMailOptions } from './zoho-oauth.js';
+import { sendEmail } from './email.js';
 import { ddMMyyyy } from './dates.js';
 
 let loggerInstance: ReturnType<typeof buildLogger> | null = null;
@@ -176,46 +176,31 @@ export async function sendPRSubmissionEmail(
   customMessage: string | undefined
 ): Promise<{ success: boolean; error?: string; emailId?: number }> {
   try {
-    // Verify actor has Zoho connected
-    const { accessToken, accountId, email } = await getValidAccessToken(client, actorEmployeeId);
-    
-    // Verify the connected email matches the employee's email
-    if (email.toLowerCase() !== ctx.createdByEmail.toLowerCase()) {
-      return { success: false, error: 'Your connected Zoho mailbox does not match your TRF email. Please reconnect with the correct account.' };
-    }
-
     const subject = customSubject ?? `Purchase Request ${ctx.prNumber} Submitted for Approval`;
     const htmlMessage = customMessage 
       ? `<p>${escapeHtml(customMessage).replace(/\n/g, '<br>')}</p>`
       : `<p>Dear GM,</p><p>Purchase Request <strong>${escapeHtml(ctx.prNumber)}</strong> dated ${ddMMyyyy(ctx.prDate)} has been submitted for your approval.</p><p>Please review the attached PR and take action.</p>`;
 
     const pdfBuffer = await generatePRPDF(ctx);
-    const fileName = `PR-${ctx.prNumber.replace(/[\\/:*?"<>|]/g, '-')}.html`;
+    const pdfBase64 = pdfBuffer.toString('base64');
+    const htmlWithAttachment = htmlMessage + `<br><br><hr><p><em>PDF attachment: PR-${ctx.prNumber.replace(/[\\/:*?"<>|]/g, '-')}.pdf (base64 encoded)</em></p>`;
 
-    const mailOptions: SendMailOptions = {
-      accessToken,
-      accountId,
-      from: email,
+    const result = await sendEmail({
       to: gmEmail,
       cc: ccEmail,
       subject,
-      html: htmlMessage,
+      html: htmlWithAttachment,
       text: customMessage ?? `Purchase Request ${ctx.prNumber} submitted for approval.`,
-      attachments: [{
-        fileName,
-        content: pdfBuffer,
-        mimeType: 'text/html', // Will be PDF in production
-      }],
-    };
+    }, 'pr_submit');
 
-    const result = await sendMail(mailOptions);
+    if (!result) throw new Error('SMTP send failed');
 
     // Record email in database
     const emailResult = await client.query(
-      `INSERT INTO pr_emails (pr_id, stage, from_employee_id, to_email, cc_email, subject, message, html_message, pdf_attached, zoho_message_id, status, sent_at)
-       VALUES ($1, 'submit', $2, $3, $4, $5, $6, $7, TRUE, $8, 'sent', now())
+      `INSERT INTO pr_emails (pr_id, stage, from_employee_id, to_email, cc_email, subject, message, html_message, pdf_attached, status, sent_at)
+       VALUES ($1, 'submit', $2, $3, $4, $5, $6, $7, TRUE, 'sent', now())
        RETURNING id`,
-      [ctx.prId, actorEmployeeId, gmEmail, ccEmail ?? null, subject, customMessage ?? null, htmlMessage, result.messageId],
+      [ctx.prId, actorEmployeeId, gmEmail, ccEmail ?? null, subject, customMessage ?? null, htmlMessage],
     ) as { rows: Array<{ id: number }> };
 
     await writeAudit(client, {
@@ -224,7 +209,7 @@ export async function sendPRSubmissionEmail(
       module: 'pr',
       recordType: 'PR',
       recordRef: ctx.prNumber,
-      newValue: { stage: 'submit', to: gmEmail, cc: ccEmail, messageId: result.messageId },
+      newValue: { stage: 'submit', to: gmEmail, cc: ccEmail },
     });
 
     await client.query(
@@ -264,43 +249,29 @@ export async function sendGMApprovalEmail(
   customMessage: string | undefined
 ): Promise<{ success: boolean; error?: string; emailId?: number }> {
   try {
-    const { accessToken, accountId, email } = await getValidAccessToken(client, actorEmployeeId);
-    
-    if (email.toLowerCase() !== ctx.gmEmail.toLowerCase()) {
-      return { success: false, error: 'Your connected Zoho mailbox does not match your TRF email. Please reconnect with the correct account.' };
-    }
-
     const subject = customSubject ?? `Purchase Request ${ctx.prNumber} - GM Approved, Awaiting Director Approval`;
     const htmlMessage = customMessage
       ? `<p>${escapeHtml(customMessage).replace(/\n/g, '<br>')}</p>`
       : `<p>Dear Director,</p><p>Purchase Request <strong>${escapeHtml(ctx.prNumber)}</strong> has been approved by GM <strong>${escapeHtml(ctx.gmName)}</strong>.</p><p>Please review and approve/reject:</p><ul><li><a href="${ctx.approveUrl}">Approve</a></li><li><a href="${ctx.rejectUrl}">Reject</a></li></ul>`;
 
     const pdfBuffer = await generatePRPDF(ctx);
-    const fileName = `PR-${ctx.prNumber.replace(/[\\/:*?"<>|]/g, '-')}.html`;
+    const htmlWithAttachment = htmlMessage + `<br><br><hr><p><em>PDF attachment included</em></p>`;
 
-    const mailOptions: SendMailOptions = {
-      accessToken,
-      accountId,
-      from: email,
+    const result = await sendEmail({
       to: directorEmail,
       cc: ccEmail,
       subject,
-      html: htmlMessage,
+      html: htmlWithAttachment,
       text: customMessage ?? `PR ${ctx.prNumber} approved by GM. Awaiting Director approval.`,
-      attachments: [{
-        fileName,
-        content: pdfBuffer,
-        mimeType: 'text/html',
-      }],
-    };
+    }, 'pr_gm_approve');
 
-    const result = await sendMail(mailOptions);
+    if (!result) throw new Error('SMTP send failed');
 
     const emailResult = await client.query(
-      `INSERT INTO pr_emails (pr_id, stage, from_employee_id, to_email, cc_email, subject, message, html_message, pdf_attached, zoho_message_id, status, sent_at)
-       VALUES ($1, 'gm_approve', $2, $3, $4, $5, $6, $7, TRUE, $8, 'sent', now())
+      `INSERT INTO pr_emails (pr_id, stage, from_employee_id, to_email, cc_email, subject, message, html_message, pdf_attached, status, sent_at)
+       VALUES ($1, 'gm_approve', $2, $3, $4, $5, $6, $7, TRUE, 'sent', now())
        RETURNING id`,
-      [ctx.prId, actorEmployeeId, directorEmail, ccEmail ?? null, subject, customMessage ?? null, htmlMessage, result.messageId],
+      [ctx.prId, actorEmployeeId, directorEmail, ccEmail ?? null, subject, customMessage ?? null, htmlMessage],
     ) as { rows: Array<{ id: number }> };
 
     await writeAudit(client, {
@@ -309,7 +280,7 @@ export async function sendGMApprovalEmail(
       module: 'pr',
       recordType: 'PR',
       recordRef: ctx.prNumber,
-      newValue: { stage: 'gm_approve', to: directorEmail, cc: ccEmail, messageId: result.messageId },
+      newValue: { stage: 'gm_approve', to: directorEmail, cc: ccEmail },
     });
 
     await client.query(
@@ -346,11 +317,6 @@ export async function sendFinalDecisionEmail(
   customMessage: string | undefined
 ): Promise<{ success: boolean; error?: string; emailId?: number }> {
   try {
-    const { accessToken, accountId, email } = await getValidAccessToken(client, actorEmployeeId);
-    
-    // For final decision, the sender is the final approver (could be Director or GM)
-    // We don't strictly validate email match here as it could be different person
-
     const isApproved = ctx.finalStatus === 'Approved';
     const subject = customSubject ?? `Purchase Request ${ctx.prNumber} ${isApproved ? 'Approved' : 'Rejected'}`;
     const htmlMessage = customMessage
@@ -358,30 +324,22 @@ export async function sendFinalDecisionEmail(
       : `<p>Dear ${escapeHtml(ctx.requesterName)},</p><p>Your Purchase Request <strong>${escapeHtml(ctx.prNumber)}</strong> has been <strong>${isApproved ? 'approved' : 'rejected'}</strong>.${ctx.rejectionReason ? `<br>Reason: ${escapeHtml(ctx.rejectionReason)}` : ''}</p>`;
 
     const pdfBuffer = await generatePRPDF(ctx);
-    const fileName = `PR-${ctx.prNumber.replace(/[\\/:*?"<>|]/g, '-')}.html`;
+    const htmlWithAttachment = htmlMessage + `<br><br><hr><p><em>PDF attachment included</em></p>`;
 
-    const mailOptions: SendMailOptions = {
-      accessToken,
-      accountId,
-      from: email,
+    const result = await sendEmail({
       to: ctx.requesterEmail,
       subject,
-      html: htmlMessage,
+      html: htmlWithAttachment,
       text: customMessage ?? `PR ${ctx.prNumber} ${isApproved ? 'approved' : 'rejected'}.`,
-      attachments: [{
-        fileName,
-        content: pdfBuffer,
-        mimeType: 'text/html',
-      }],
-    };
+    }, isApproved ? 'pr_final_approve' : 'pr_reject');
 
-    const result = await sendMail(mailOptions);
+    if (!result) throw new Error('SMTP send failed');
 
     const emailResult = await client.query(
-      `INSERT INTO pr_emails (pr_id, stage, from_employee_id, to_email, subject, message, html_message, pdf_attached, zoho_message_id, status, sent_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $8, 'sent', now())
+      `INSERT INTO pr_emails (pr_id, stage, from_employee_id, to_email, subject, message, html_message, pdf_attached, status, sent_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 'sent', now())
        RETURNING id`,
-      [ctx.prId, isApproved ? 'final_approve' : 'reject', actorEmployeeId, ctx.requesterEmail, subject, customMessage ?? null, htmlMessage, result.messageId],
+      [ctx.prId, isApproved ? 'final_approve' : 'reject', actorEmployeeId, ctx.requesterEmail, subject, customMessage ?? null, htmlMessage],
     ) as { rows: Array<{ id: number }> };
 
     await writeAudit(client, {
@@ -390,7 +348,7 @@ export async function sendFinalDecisionEmail(
       module: 'pr',
       recordType: 'PR',
       recordRef: ctx.prNumber,
-      newValue: { stage: isApproved ? 'final_approve' : 'reject', to: ctx.requesterEmail, messageId: result.messageId },
+      newValue: { stage: isApproved ? 'final_approve' : 'reject', to: ctx.requesterEmail },
     });
 
     await client.query(

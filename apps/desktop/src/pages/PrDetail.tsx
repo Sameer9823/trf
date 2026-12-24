@@ -83,15 +83,6 @@ export function PrDetailPage() {
       setActionError('Only Draft PRs can be submitted');
       return;
     }
-    
-    // Check Zoho connection first
-    const zohoRes = await window.trf.request<{ connected: boolean; email: string; needsReconnect: boolean }>({
-      method: 'GET', path: '/api/pr-mail/zoho/status',
-    });
-    if (!zohoRes.ok || !zohoRes.data?.connected) {
-      setActionError('You must connect your Zoho mailbox first. Go to Zoho Connect page.');
-      return;
-    }
 
     // Create approval tokens
     const tokenRes = await window.trf.request<{ tokens: Array<{ stage: string; action: string; approveUrl: string; rejectUrl: string }> }>({
@@ -100,7 +91,7 @@ export function PrDetailPage() {
       body: {
         prId: currentPr.id,
         stages: [
-          { stage: 'gm_approve', approverEmployeeId: 0, action: 'approve' }, // Will be looked up by email
+          { stage: 'gm_approve', approverEmployeeId: 0, action: 'approve' },
         ],
       },
     });
@@ -120,15 +111,6 @@ export function PrDetailPage() {
 
   async function handleApprove(stage: 'gm_approve' | 'director_approve' | 'final_approve') {
     if (!employee) return;
-    
-    // Check Zoho connection
-    const zohoRes = await window.trf.request<{ connected: boolean; email: string; needsReconnect: boolean }>({
-      method: 'GET', path: '/api/pr-mail/zoho/status',
-    });
-    if (!zohoRes.ok || !zohoRes.data?.connected) {
-      setActionError('You must connect your Zoho mailbox first.');
-      return;
-    }
 
     let tokens = approvalTokens;
     let nextApproverEmail = '';
@@ -136,7 +118,7 @@ export function PrDetailPage() {
     if (stage === 'gm_approve' || stage === 'director_approve') {
       // Create token for next stage
       const nextStage = stage === 'gm_approve' ? 'director_approve' : 'final_approve';
-      nextApproverEmail = stage === 'gm_approve' ? getDirectorEmail() : 'admin@company.com'; // Final approver
+      nextApproverEmail = stage === 'gm_approve' ? getDirectorEmail() : 'admin@company.com';
       
       const tokenRes = await window.trf.request<{ tokens: Array<{ approveUrl: string; rejectUrl: string }> }>({
         method: 'POST',
@@ -167,14 +149,6 @@ export function PrDetailPage() {
 
   async function handleReject() {
     if (!employee) return;
-    
-    const zohoRes = await window.trf.request<{ connected: boolean; email: string; needsReconnect: boolean }>({
-      method: 'GET', path: '/api/pr-mail/zoho/status',
-    });
-    if (!zohoRes.ok || !zohoRes.data?.connected) {
-      setActionError('You must connect your Zoho mailbox first.');
-      return;
-    }
 
     // For rejection, we need a reason - will be handled in mail compose
     setMailComposeStage('reject');

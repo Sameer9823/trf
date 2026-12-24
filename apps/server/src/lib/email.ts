@@ -32,6 +32,7 @@ function getTransporter(): Transporter {
 
 export interface EmailOptions {
   to: string;
+  cc?: string;
   subject: string;
   html: string;
   text?: string;
@@ -51,6 +52,7 @@ export async function sendEmail(options: EmailOptions, templateName?: string): P
     await transporter.sendMail({
       from,
       to: options.to,
+      cc: options.cc,
       subject: options.subject,
       html: options.html,
       text: options.text ?? options.html.replace(/<[^>]*>/g, ''),
