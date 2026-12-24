@@ -201,7 +201,7 @@ async function authedSend(req: { method: string; path: string; body?: unknown; c
  * anyone signs in, and a health check that needs a token would report an
  * unreachable server on a perfectly healthy one.
  */
-const PUBLIC_PATHS = ['/api/health', '/api/health/live', '/api/health/ready'];
+const PUBLIC_PATHS = ['/api/health', '/api/health/live', '/api/health/ready', '/api/auth/forgot-password', '/api/auth/reset-password'];
 
 /**
  * All API traffic goes through the main process: no CORS, one place for the auth
