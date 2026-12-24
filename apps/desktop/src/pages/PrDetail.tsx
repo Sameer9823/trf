@@ -272,6 +272,8 @@ export function PrDetailPage() {
             <button className="btn btn--danger" onClick={() => { setConfirmDeleteText(''); setDeleteConfirm(true); }}>Delete</button>
           )}
           
+          <a className="btn" href={`#/prs/${currentPr.id}/mail`}>Send Mail</a>
+          
           {/* Submit button - only for Draft PRs created by current user */}
           {employee && currentPr.status === 'Draft' && currentPr.createdBy === employee.id && (
             <button className="btn btn--primary" onClick={handleSubmit} disabled={mailComposeBusy}>

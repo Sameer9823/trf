@@ -4,6 +4,7 @@ import { buildLogger } from './logger.js';
 import { writeAudit } from './audit.js';
 import { sendEmail } from './email.js';
 import { ddMMyyyy } from './dates.js';
+import PDFDocument from 'pdfkit';
 
 let loggerInstance: ReturnType<typeof buildLogger> | null = null;
 function getLogger() {
@@ -43,15 +44,87 @@ export interface FinalDecisionContext extends PREmailContext {
   rejectionReason?: string;
 }
 
-/** Generate PR PDF on the server (same layout as desktop print view). */
+/** Generate PR PDF on the server using pdfkit (same layout as desktop print view). */
 export async function generatePRPDF(ctx: PREmailContext): Promise<Buffer> {
-  // Use the same HTML as the desktop print view, but rendered server-side
-  const html = generatePRHTML(ctx);
-  
-  // For now, return HTML as buffer. In production, use a headless browser (puppeteer)
-  // or a PDF library like pdfkit to generate actual PDF.
-  // This is a placeholder that returns HTML - replace with actual PDF generation.
-  return Buffer.from(html, 'utf8');
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    const doc = new PDFDocument({ margin: 50, size: 'A4' });
+
+    doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+
+    // Header
+    doc.fontSize(18).font('Helvetica-Bold').text('KAWMAN EXACT INGREDIENTS PRIVATE LIMITED', { align: 'center' });
+    doc.fontSize(10).font('Helvetica').text('41, Raghunayakulu Street, Park town, Chennai - 600003', { align: 'center' });
+    doc.text('Ph: 7010480958 | Email: info@kawmanexact.com', { align: 'center' });
+    doc.text('GSTIN: 33AAICK8938N1ZT', { align: 'center' });
+    doc.moveDown();
+
+    // Title
+    doc.fontSize(16).font('Helvetica-Bold').text('PURCHASE REQUEST', { align: 'center' });
+    doc.fontSize(12).font('Helvetica');
+    doc.text(`PR Number: ${ctx.prNumber}`);
+    doc.text(`Date: ${ctx.prDate}`);
+    doc.text(`Status: Draft`);
+    doc.moveDown();
+
+    // Remarks
+    if (ctx.remarks) {
+      doc.fontSize(10).font('Helvetica-Bold').text('Remarks:');
+      doc.fontSize(10).font('Helvetica').text(ctx.remarks);
+      doc.moveDown();
+    }
+
+    // Items table
+    doc.fontSize(12).font('Helvetica-Bold').text('Items');
+    const tableTop = doc.y;
+    const colX = [50, 200, 350, 420, 480, 540];
+    const headers = ['Sr. No.', 'Item Description', 'Vendor', 'Supplier', 'QTY', 'UOM'];
+
+    doc.fontSize(9).font('Helvetica-Bold');
+    headers.forEach((h, i) => { doc.text(h, colX[i], tableTop, { width: 80, align: i === 4 ? 'right' : 'left' }); });
+    doc.moveTo(50, tableTop + 15).lineTo(590, tableTop + 15).stroke();
+
+    let y = tableTop + 25;
+    ctx.items.forEach((item, idx) => {
+      doc.fontSize(9).font('Helvetica');
+      doc.text(String(item.srNo), colX[0], y, { width: 40, align: 'center' });
+      doc.text(item.itemDescription, colX[1], y, { width: 140 });
+      doc.text(item.vendor ?? '—', colX[2], y, { width: 60 });
+      doc.text(item.supplier ?? '—', colX[3], y, { width: 50 });
+      doc.text(item.qty.toLocaleString(), colX[4], y, { width: 50, align: 'right' });
+      doc.text(item.uom, colX[5], y, { width: 50, align: 'center' });
+      y += 20;
+    });
+
+    doc.moveDown(2);
+
+    // Sign-offs
+    if (ctx.signoffs.length > 0) {
+      doc.fontSize(12).font('Helvetica-Bold').text('Sign-off');
+      const sigTop = doc.y;
+      const sigHeaders = ['Role', 'Name', 'Designation', 'Signature', 'Date'];
+      const sigX = [50, 150, 280, 400, 520];
+
+      doc.fontSize(9).font('Helvetica-Bold');
+      sigHeaders.forEach((h, i) => { doc.text(h, sigX[i], sigTop, { width: 100 }); });
+      doc.moveTo(50, sigTop + 15).lineTo(590, sigTop + 15).stroke();
+
+      let sy = sigTop + 25;
+      ctx.signoffs.forEach((s) => {
+        doc.fontSize(9).font('Helvetica');
+        doc.text(s.role, sigX[0], sy, { width: 80 });
+        doc.text(s.name ?? '—', sigX[1], sy, { width: 120 });
+        doc.text(s.designation ?? '—', sigX[2], sy, { width: 110 });
+        doc.text(s.signature ?? '—', sigX[3], sy, { width: 110 });
+        doc.text(s.signedAt ?? '—', sigX[4], sy, { width: 100 });
+        sy += 50;
+      });
+    }
+
+    doc.end();
+  });
 }
 
 /** Generate PR HTML for email body (same as print view). */
@@ -183,7 +256,7 @@ export async function sendPRSubmissionEmail(
 
     const pdfBuffer = await generatePRPDF(ctx);
     const pdfBase64 = pdfBuffer.toString('base64');
-    const htmlWithAttachment = htmlMessage + `<br><br><hr><p><em>PDF attachment: PR-${ctx.prNumber.replace(/[\\/:*?"<>|]/g, '-')}.pdf (base64 encoded)</em></p>`;
+    const htmlWithAttachment = htmlMessage + `<br><br><hr><p><em>PDF attachment: PR-${ctx.prNumber.replace(/[\\/:*?"<>|]/g, '-')}.pdf</em></p>`;
 
     const result = await sendEmail({
       to: gmEmail,
@@ -191,6 +264,11 @@ export async function sendPRSubmissionEmail(
       subject,
       html: htmlWithAttachment,
       text: customMessage ?? `Purchase Request ${ctx.prNumber} submitted for approval.`,
+      attachments: [{
+        filename: `PR-${ctx.prNumber.replace(/[\\/:*?"<>|]/g, '-')}.pdf`,
+        content: pdfBase64,
+        contentType: 'application/pdf',
+      }],
     }, 'pr_submit');
 
     if (!result) throw new Error('SMTP send failed');
@@ -263,6 +341,11 @@ export async function sendGMApprovalEmail(
       subject,
       html: htmlWithAttachment,
       text: customMessage ?? `PR ${ctx.prNumber} approved by GM. Awaiting Director approval.`,
+      attachments: [{
+        filename: `PR-${ctx.prNumber.replace(/[\\/:*?"<>|]/g, '-')}.pdf`,
+        content: pdfBuffer.toString('base64'),
+        contentType: 'application/pdf',
+      }],
     }, 'pr_gm_approve');
 
     if (!result) throw new Error('SMTP send failed');
@@ -331,6 +414,11 @@ export async function sendFinalDecisionEmail(
       subject,
       html: htmlWithAttachment,
       text: customMessage ?? `PR ${ctx.prNumber} ${isApproved ? 'approved' : 'rejected'}.`,
+      attachments: [{
+        filename: `PR-${ctx.prNumber.replace(/[\\/:*?"<>|]/g, '-')}.pdf`,
+        content: pdfBuffer.toString('base64'),
+        contentType: 'application/pdf',
+      }],
     }, isApproved ? 'pr_final_approve' : 'pr_reject');
 
     if (!result) throw new Error('SMTP send failed');

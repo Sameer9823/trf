@@ -27,6 +27,7 @@ import { TrfPrint } from './pages/TrfPrint';
 import { PrList } from './pages/PrList';
 import { PrForm } from './pages/PrForm';
 import { PrDetailPage } from './pages/PrDetail';
+import { PrMailPage } from './pages/PrMailPage';
 import { PrPrint } from './pages/PrPrint';
 import { ForgotPassword } from './pages/ForgotPassword';
 import { ResetPassword } from './pages/ResetPassword';
@@ -121,6 +122,9 @@ function Shell() {
         } />
         <Route path="prs/:id/print" element={
           <RequireModule module="pr"><PrPrint /></RequireModule>
+        } />
+        <Route path="prs/:id/mail" element={
+          <RequireModule module="pr"><PrMailPage /></RequireModule>
         } />
         <Route path="assignments" element={
           <RequireModule module="assignments"><Assignments /></RequireModule>

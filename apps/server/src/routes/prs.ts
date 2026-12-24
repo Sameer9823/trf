@@ -9,7 +9,7 @@ import { writeAudit } from '../lib/audit.js';
 import { dateOnly } from '../lib/dates.js';
 import { randomToken, hashToken } from '../lib/password.js';
 import { config } from '../config.js';
-import { sendPRSubmissionEmail, sendGMApprovalEmail, sendFinalDecisionEmail } from '../lib/pr-email.js';
+import { sendPRSubmissionEmail, sendGMApprovalEmail, sendFinalDecisionEmail, generatePRPDF } from '../lib/pr-email.js';
 import { authenticate, currentEmployee, requirePermission, validateBody } from '../middleware/auth.js';
 
 const prsRouter = Router();
@@ -301,6 +301,53 @@ function mapSignoff(row: { id: number; pr_id: number; role: string; name: string
     signedBy: row.signed_by ?? null,
   };
 }
+
+/** GET /api/prs/:id/pdf - Generate and download PR PDF */
+prsRouter.get('/:id/pdf', requirePermission('pr.view'), async (req, res, next) => {
+  try {
+    const prId = Number(req.params.id);
+    if (!Number.isInteger(prId) || prId <= 0) throw notFound();
+
+    const prRes = await pool.query(
+      `SELECT pr.*, e.full_name AS created_by_name, e.email AS created_by_email
+       FROM purchase_requests pr
+       JOIN employees e ON e.id = pr.created_by
+       WHERE pr.id = $1`,
+      [prId],
+    );
+    const prRow = prRes.rows[0];
+    if (!prRow) throw notFound();
+
+    const itemsRes = await pool.query(
+      `SELECT * FROM purchase_request_items WHERE pr_id = $1 ORDER BY sr_no`,
+      [prId],
+    );
+    const signoffsRes = await pool.query(
+      `SELECT * FROM purchase_request_signoffs WHERE pr_id = $1`,
+      [prId],
+    );
+
+    const ctx = {
+      prId: prRow.id,
+      prNumber: prRow.pr_number,
+      prDate: prRow.pr_date,
+      remarks: prRow.remarks,
+      items: itemsRes.rows,
+      signoffs: signoffsRes.rows,
+      createdByName: prRow.created_by_name,
+      createdByEmail: prRow.created_by_email,
+    };
+
+    const pdfBuffer = await generatePRPDF(ctx);
+    const safeName = prRow.pr_number.replace(/[\\/:*?"<>|]/g, '-');
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="PR-${safeName}.pdf"`);
+    res.send(pdfBuffer);
+  } catch (err) {
+    next(err);
+  }
+});
 
 prsRouter.post('/', requirePermission('pr.create'), validateBody(createSchema), async (req, res, next) => {
   const user = currentEmployee(req);

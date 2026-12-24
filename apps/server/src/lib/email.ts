@@ -36,6 +36,7 @@ export interface EmailOptions {
   subject: string;
   html: string;
   text?: string;
+  attachments?: Array<{ filename: string; content: Buffer | string; contentType?: string }>;
 }
 
 /** Extract domain from email address for logging (never log full email). */
@@ -56,6 +57,11 @@ export async function sendEmail(options: EmailOptions, templateName?: string): P
       subject: options.subject,
       html: options.html,
       text: options.text ?? options.html.replace(/<[^>]*>/g, ''),
+      attachments: options.attachments?.map(a => ({
+        filename: a.filename,
+        content: typeof a.content === 'string' ? Buffer.from(a.content, 'base64') : a.content,
+        contentType: a.contentType,
+      })),
     });
     return true;
   } catch (err) {
