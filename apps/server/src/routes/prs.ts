@@ -241,8 +241,8 @@ prsRouter.get('/:id', requirePermission('pr.view'), async (req, res, next) => {
       updatedAt: prRow.updated_at.toISOString(),
       version: prRow.version,
       itemCount: itemsResult.rows.length,
-      items: itemsResult.rows,
-      signoffs: signoffsResult.rows,
+      items: (itemsResult.rows as any[]).map(mapItem),
+      signoffs: (signoffsResult.rows as any[]).map(mapSignoff),
       gmApproverId: prRow.gm_approver_id,
       directorApproverId: prRow.director_approver_id,
       finalApproverId: prRow.final_approver_id,
@@ -273,6 +273,34 @@ const normalise = (value: unknown): unknown => {
   }
   return value ?? null;
 };
+
+function mapItem(row: { id: number; pr_id: number; sr_no: number; item_description: string; vendor: string | null; supplier: string | null; qty: number | string; uom: string; created_at: Date; updated_at: Date }): PurchaseRequestItem {
+  return {
+    id: row.id,
+    prId: row.pr_id,
+    srNo: row.sr_no,
+    itemDescription: row.item_description,
+    vendor: row.vendor ?? null,
+    supplier: row.supplier ?? null,
+    qty: typeof row.qty === 'string' ? Number(row.qty) : row.qty,
+    uom: row.uom,
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+  };
+}
+
+function mapSignoff(row: { id: number; pr_id: number; role: string; name: string | null; designation: string | null; signature: string | null; signed_at: Date | null; signed_by: number | null }): PurchaseRequestSignoff {
+  return {
+    id: row.id,
+    prId: row.pr_id,
+    role: row.role as 'Requested By' | 'Verified By' | 'Approved By',
+    name: row.name ?? null,
+    designation: row.designation ?? null,
+    signature: row.signature ?? null,
+    signedAt: row.signed_at?.toISOString() ?? null,
+    signedBy: row.signed_by ?? null,
+  };
+}
 
 prsRouter.post('/', requirePermission('pr.create'), validateBody(createSchema), async (req, res, next) => {
   const user = currentEmployee(req);
@@ -367,8 +395,8 @@ prsRouter.post('/', requirePermission('pr.create'), validateBody(createSchema), 
       updatedAt: row.updated_at.toISOString(),
       version: row.version,
       itemCount: itemsResult.rows.length,
-      items: itemsResult.rows,
-      signoffs: signoffsResult.rows,
+      items: (itemsResult.rows as any[]).map(mapItem),
+      signoffs: (signoffsResult.rows as any[]).map(mapSignoff),
       gmApproverId: row.gm_approver_id,
       directorApproverId: row.director_approver_id,
       finalApproverId: row.final_approver_id,
@@ -524,8 +552,8 @@ prsRouter.patch('/:id', requirePermission('pr.edit'), validateBody(updateSchema)
       updatedAt: row.updated_at.toISOString(),
       version: row.version,
       itemCount: itemsResult.rows.length,
-      items: itemsResult.rows,
-      signoffs: signoffsResult.rows,
+      items: (itemsResult.rows as any[]).map(mapItem),
+      signoffs: (signoffsResult.rows as any[]).map(mapSignoff),
       gmApproverId: row.gm_approver_id,
       directorApproverId: row.director_approver_id,
       finalApproverId: row.final_approver_id,
